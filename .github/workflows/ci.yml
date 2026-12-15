@@ -341,6 +341,11 @@ jobs:
             app/desktop/web/test-results/
           if-no-files-found: ignore
 
+  kihon-preview:
+    if: github.event_name == 'push' && github.ref == 'refs/heads/kihon' && github.repository == 'ArcAmberTeam/ArcanxyCNC'
+    needs: [source-checks, desktop-controls]
+    uses: ./.github/workflows/kihon-preview.yml
+
   deb-package:
     name: Debian - Release package and permission validation
     runs-on: ubuntu-24.04

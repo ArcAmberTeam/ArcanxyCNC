@@ -12,6 +12,7 @@ import { axisProfileStatus, requestAxisProfile } from './maintenance.js'
 import type { ControlState } from '../bridge.js'
 
 const kiosk = process.argv.includes('--kiosk') || process.env.BETTERCNC_KIOSK === '1'
+const desktopPreview = process.argv.includes('--desktop-preview')
 if (process.platform === 'linux' && (kiosk || process.argv.includes('--kiosk-status'))) {
   app.disableHardwareAcceleration()
 }
@@ -77,6 +78,45 @@ app.whenReady().then(async () => {
   ipcMain.on('terminal:consumed', (event, id, length) => { if (trustedSender(event)) terminal.consumed(id, length) })
   ipcMain.on('terminal:close', (event, id) => { if (trustedSender(event)) terminal.close(id) })
   ipcMain.handle('system:info', event => { authorize(event); return getSystemInfo() })
+  if (!desktopPreview) registerMachineHandlers()
+  window = new BrowserWindow({
+    width: 1024, height: 632, minWidth: 760, minHeight: 600, backgroundColor: '#f5f5f7',
+    title: desktopPreview ? 'BetterLinuxCNC · 离线预览' : 'BetterLinuxCNC', autoHideMenuBar: true,
+    fullscreen: process.argv.includes('--fullscreen') || process.env.BETTERCNC_FULLSCREEN === '1',
+    kiosk,
+    webPreferences: {
+      preload: join(directory, 'preload.cjs'), contextIsolation: true, sandbox: true, nodeIntegration: false, spellcheck: false,
+      additionalArguments: desktopPreview ? ['--desktop-preview'] : [],
+    },
+  })
+  if (desktopPreview) window.on('page-title-updated', event => event.preventDefault())
+  window.removeMenu()
+  window.webContents.setWindowOpenHandler(() => ({ action: 'deny' }))
+  window.webContents.on('will-navigate', event => { void controller.stop(); event.preventDefault() })
+  window.webContents.on('did-start-loading', () => {
+    listening = false
+    inFlight = undefined
+    latest = undefined
+    terminal.setEnabled(false)
+    void controller.stop()
+  })
+  window.webContents.on('dom-ready', () => { listening = true })
+  window.webContents.on('render-process-gone', () => { terminal.setEnabled(false); controller.close() })
+  window.webContents.on('unresponsive', () => { void controller.stop() })
+  window.webContents.session.setPermissionRequestHandler((_contents, _permission, callback) => callback(false))
+  window.on('blur', () => { void controller.stop() })
+  window.on('minimize', () => { void controller.stop() })
+  window.on('hide', () => { void controller.stop() })
+  window.on('closed', () => { terminal.setEnabled(false); controller.close(); window = undefined })
+  await window.loadFile(page)
+  if (!desktopPreview) {
+    timer = setInterval(() => { controller.watchdog(); void controller.poll() }, 100)
+    void controller.poll()
+  }
+  if (process.argv.includes('--smoke-test')) setTimeout(() => app.quit(), 1500)
+}).catch(error => { console.error(error); app.exit(1) })
+
+function registerMachineHandlers() {
   ipcMain.handle('maintenance-account:status', event => { authorize(event); return maintenanceStatus() })
   ipcMain.handle('maintenance-account:set', (event, enabled: unknown, password: unknown) => {
     authorize(event)
@@ -137,36 +177,7 @@ app.whenReady().then(async () => {
   ipcMain.handle('control:estop-reset', (event, confirmed: unknown) => { authorize(event); return controller.resetEmergencyStop(confirmed) })
   ipcMain.on('control:heartbeat', event => { try { authorize(event); controller.heartbeat() } catch {} })
   ipcMain.on('control:stop', event => { try { authorize(event); void controller.stop() } catch {} })
-  window = new BrowserWindow({
-    width: 1024, height: 632, minWidth: 760, minHeight: 600, backgroundColor: '#f5f5f7',
-    title: 'BetterLinuxCNC', autoHideMenuBar: true,
-    fullscreen: process.argv.includes('--fullscreen') || process.env.BETTERCNC_FULLSCREEN === '1',
-    kiosk,
-    webPreferences: { preload: join(directory, 'preload.cjs'), contextIsolation: true, sandbox: true, nodeIntegration: false, spellcheck: false },
-  })
-  window.removeMenu()
-  window.webContents.setWindowOpenHandler(() => ({ action: 'deny' }))
-  window.webContents.on('will-navigate', event => { void controller.stop(); event.preventDefault() })
-  window.webContents.on('did-start-loading', () => {
-    listening = false
-    inFlight = undefined
-    latest = undefined
-    terminal.setEnabled(false)
-    void controller.stop()
-  })
-  window.webContents.on('dom-ready', () => { listening = true })
-  window.webContents.on('render-process-gone', () => { terminal.setEnabled(false); controller.close() })
-  window.webContents.on('unresponsive', () => { void controller.stop() })
-  window.webContents.session.setPermissionRequestHandler((_contents, _permission, callback) => callback(false))
-  window.on('blur', () => { void controller.stop() })
-  window.on('minimize', () => { void controller.stop() })
-  window.on('hide', () => { void controller.stop() })
-  window.on('closed', () => { terminal.setEnabled(false); controller.close(); window = undefined })
-  await window.loadFile(page)
-  timer = setInterval(() => { controller.watchdog(); void controller.poll() }, 100)
-  void controller.poll()
-  if (process.argv.includes('--smoke-test')) setTimeout(() => app.quit(), 1500)
-}).catch(error => { console.error(error); app.exit(1) })
+}
 
 app.on('before-quit', () => { terminal.setEnabled(false); if (timer) clearInterval(timer); controller.close() })
 app.on('window-all-closed', () => app.quit())

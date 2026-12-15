@@ -1,6 +1,7 @@
 import { contextBridge, ipcRenderer } from 'electron'
 import type { AdminSudoBridge, AxisProfileBridge, ControlBridge, ControlState, JogRequest, SystemBridge, TerminalBridge, TerminalEvent } from '../bridge.js' with { "resolution-mode": "import" }
 
+const desktopPreview = process.argv.includes('--desktop-preview')
 const stateListeners = new Set<(state: ControlState) => void>()
 ipcRenderer.on('control:state', (_event, id: number, state: ControlState) => {
   try { stateListeners.forEach(listener => listener(state)) }
@@ -25,7 +26,7 @@ const bridge: ControlBridge = {
     return () => { stateListeners.delete(callback) }
   },
 }
-contextBridge.exposeInMainWorld('cncControl', bridge)
+if (!desktopPreview) contextBridge.exposeInMainWorld('cncControl', bridge)
 const systemBridge: SystemBridge = { getInfo: () => ipcRenderer.invoke('system:info') }
 contextBridge.exposeInMainWorld('cncSystem', systemBridge)
 const adminSudo: AdminSudoBridge = {
@@ -36,14 +37,14 @@ const adminSudo: AdminSudoBridge = {
   enroll: (maintenancePassword, password) => ipcRenderer.invoke('admin-sudo:enroll', maintenancePassword, password),
   setEnabled: (enabled, password) => ipcRenderer.invoke('admin-sudo:set', enabled, password),
 }
-contextBridge.exposeInMainWorld('cncAdminSudo', adminSudo)
+if (!desktopPreview) contextBridge.exposeInMainWorld('cncAdminSudo', adminSudo)
 const axisProfiles: AxisProfileBridge = {
   read: count => ipcRenderer.invoke('axis-profile:read', count),
   save: (count, revision, changes) => ipcRenderer.invoke('axis-profile:save', count, revision, changes),
   status: () => ipcRenderer.invoke('axis-profile:status'),
   request: count => ipcRenderer.invoke('axis-profile:request', count),
 }
-contextBridge.exposeInMainWorld('cncAxisProfiles', axisProfiles)
+if (!desktopPreview) contextBridge.exposeInMainWorld('cncAxisProfiles', axisProfiles)
 
 const terminal: TerminalBridge = {
   setEnabled: enabled => ipcRenderer.send('terminal:enabled', enabled),
