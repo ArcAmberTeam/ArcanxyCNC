@@ -5,6 +5,7 @@ import hashlib
 import json
 import os
 from pathlib import Path
+import pwd
 import re
 import shutil
 import subprocess
@@ -21,7 +22,8 @@ BASE = Path.home() / ".local/share/arcanxy-kihon"
 CURRENT = BASE / "current"
 APP = "arcanxy-kihon.service"
 TIMER = "arcanxy-kihon-update.timer"
-AGENT = "/usr/bin/python3 -I %h/.local/share/arcanxy-kihon/preview.pyz"
+PACKAGE = Path("/usr/lib/arcanxy-kihon")
+AGENT = f"/usr/bin/python3 -I {PACKAGE}/preview.pyz"
 UNITS = {
     APP: """[Unit]
 Description=ArcanxyCNC offline desktop preview
@@ -68,22 +70,37 @@ def start_session():
 
 
 def install():
-    agent = BASE / "preview.pyz"
-    if Path(sys.argv[0]).resolve() != agent:
-        shutil.copyfile(sys.argv[0], BASE / "preview.new")
-        (BASE / "preview.new").replace(agent)
+    if not (PACKAGE / "preview.pyz").is_file():
+        raise SystemExit("Install the arcanxy-kihon-preview Debian package first.")
     config = Path.home() / ".config"
     units = config / "systemd/user"
     units.mkdir(parents=True, exist_ok=True)
+    changed = False
     for name, data in UNITS.items():
-        (units / name).write_text(data)
-    autostart = config / "autostart"
-    autostart.mkdir(parents=True, exist_ok=True)
-    (autostart / "arcanxy-kihon.desktop").write_text(
+        path = units / name
+        if not path.exists() or path.read_text() != data:
+            path.write_text(data)
+            changed = True
+    # Retire only the original generated entry, which shadows XDG's packaged one.
+    old = config / "autostart/arcanxy-kihon.desktop"
+    if old.is_file() and old.read_text() == (
         "[Desktop Entry]\nType=Application\nName=ArcanxyCNC Preview\n"
-        f'Exec=/usr/bin/python3 -I "{agent}" login\nTerminal=false\n'
-    )
-    systemctl("daemon-reload")
+        f'Exec=/usr/bin/python3 -I "{BASE}/preview.pyz" login\nTerminal=false\n'
+    ):
+        old.unlink()
+    if changed:
+        systemctl("daemon-reload")
+    if not CURRENT.exists():
+        sha = (PACKAGE / "SOURCE_COMMIT").read_text().strip()
+        if not re.fullmatch("[0-9a-f]{40}", sha):
+            raise ValueError("Invalid packaged preview commit")
+        release = BASE / f"build-{sha}"
+        if not release.exists():
+            with tempfile.TemporaryDirectory(dir=BASE) as tmp:
+                app = Path(tmp) / "app"
+                assemble(PACKAGE, app)
+                app.rename(release)
+        switch(release)
     systemctl("enable", "--now", TIMER)
     start_session()
 # END: PreviewDesktopSession
@@ -137,11 +154,12 @@ def extract(archive, target):
             package.extract(member, target, filter="data")
 
 
-def assemble(directory, target):
+def assemble(directory, target, runtime=None):
+    runtime = runtime or directory / "runtime.tar.gz"
     expected = (directory / "RUNTIME_SHA256").read_text().strip()
-    if digest(directory / "runtime.tar.gz") != expected:
+    if digest(runtime) != expected:
         raise ValueError("Preview runtime mismatch")
-    extract(directory / "runtime.tar.gz", target)
+    extract(runtime, target)
     extract(directory / "desktop.tar.gz", target)
     app = target / "resources/app"
     if not (os.access(target / "betterlinuxcnc-desktop", os.X_OK)
@@ -197,14 +215,16 @@ def update():
             package.extract("desktop.tar.gz", directory)
         runtime = BASE / "runtime.tar.gz"
         expected = (directory / "RUNTIME_SHA256").read_text().strip()
+        if not runtime.exists() and (PACKAGE / "runtime.tar.gz").is_file():
+            runtime = PACKAGE / "runtime.tar.gz"
         if not runtime.exists() or digest(runtime) != expected:
+            runtime = BASE / "runtime.tar.gz"
             with artifact(assets, f"kihon-runtime-{sha}", directory) as package:
                 package.extract("runtime.tar.gz", directory)
             if digest(directory / "runtime.tar.gz") != expected:
                 raise ValueError("Runtime digest mismatch")
             (directory / "runtime.tar.gz").replace(runtime)
-        os.link(runtime, directory / "runtime.tar.gz")
-        assemble(directory, directory / "app")
+        assemble(directory, directory / "app", runtime)
         if metadata("branches/kihon")["commit"]["sha"] != sha:
             return
         if not release.exists():
@@ -223,9 +243,11 @@ if __name__ == "__main__":
                 "--no-sandbox", "--desktop-preview", "--smoke-test",
             ], check=True, timeout=45)
     else:
-        if os.getuid() == 0 or os.getuid() != os.geteuid():
-            raise SystemExit("A normal desktop user is required")
+        if os.getuid() == 0 or os.getuid() != os.geteuid() or pwd.getpwuid(os.getuid()).pw_name != "linuxCNC":
+            if sys.argv[1] == "login":
+                raise SystemExit(0)
+            raise SystemExit("The linuxCNC desktop user is required")
         BASE.mkdir(mode=0o700, parents=True, exist_ok=True)
         with (BASE / "update.lock").open("a") as lock:
             fcntl.flock(lock, fcntl.LOCK_EX)
-            {"install": install, "login": start_session, "update": update}[sys.argv[1]]()
+            {"install": install, "login": install, "update": update}[sys.argv[1]]()

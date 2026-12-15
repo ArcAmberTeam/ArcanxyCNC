@@ -20,7 +20,7 @@ jobs:
         with:
           name: manual-control-desktop-${{ github.sha }}
           path: input
-      - name: Split the tested package into reusable runtime and desktop files
+      - name: Build and validate the preview installer and incremental updates
         run: |
           mkdir output
           docker run --rm --init --platform linux/amd64 \
@@ -28,6 +28,13 @@ jobs:
             --mount "type=bind,src=$GITHUB_WORKSPACE/output,dst=/output" \
             --env "BUILD_SHA=$GITHUB_SHA" --env GITHUB_ACTIONS=true \
             --workdir /workspace debian:13-slim bash .github/ci/kihon-preview.sh
+      - uses: actions/upload-artifact@v7
+        with:
+          name: kihon-installer-${{ github.sha }}
+          path: output/arcanxy-kihon-preview.deb
+          if-no-files-found: error
+          compression-level: 0
+          retention-days: 14
       - uses: actions/upload-artifact@v7
         with:
           name: kihon-runtime-${{ github.sha }}

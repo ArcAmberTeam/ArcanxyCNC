@@ -1,0 +1,21 @@
+#!/bin/sh
+# This installer is for an existing, isolated LightDM preview desktop only.
+set -eu
+case "$1" in
+    install|upgrade)
+        if ! id -u linuxCNC >/dev/null 2>&1 || [ "$(id -u linuxCNC)" -eq 0 ]; then
+            echo "A non-root linuxCNC desktop account is required." >&2
+            exit 1
+        fi
+        if [ -e /usr/share/xsessions/betterlinuxcnc-kiosk.desktop ] ||
+           [ -e /usr/sbin/betterlinuxcnc-appliance ]; then
+            echo "Cannot install a branch preview on a CNC appliance." >&2
+            exit 1
+        fi
+        if [ "$(cat /etc/X11/default-display-manager)" != /usr/sbin/lightdm ] ||
+           [ ! -f /usr/share/xsessions/xfce.desktop ]; then
+            echo "Select LightDM and install XFCE before installing the preview." >&2
+            exit 1
+        fi
+        ;;
+esac
