@@ -62,9 +62,11 @@ export interface AdminSudoBridge {
   setEnabled(enabled: boolean, password: string): Promise<boolean>
 }
 
+export const terminalUserRequiredMessage = '请使用普通 Linux 桌面账户打开终端'
+
 export type TerminalEvent =
   | { id: string; kind: 'data'; text: string }
-  | { id: string; kind: 'exit'; code: number; maintenanceDisabled?: boolean }
+  | { id: string; kind: 'exit'; code: number }
 
 export interface TerminalBridge {
   setEnabled(enabled: boolean): void

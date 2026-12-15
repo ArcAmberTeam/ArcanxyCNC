@@ -1,18 +1,16 @@
 <script setup lang="ts">
-// Local administrator terminal in the main workspace.
+// Local desktop terminal in the main workspace.
 import { onBeforeUnmount, onMounted, ref } from 'vue'
 import { Terminal } from '@xterm/xterm'
 import { FitAddon } from '@xterm/addon-fit'
 import '@xterm/xterm/css/xterm.css'
 import { Button } from '@/components/ui/button'
-import { Dialog, DialogClose, DialogContent, DialogTitle } from '@/components/ui/dialog'
-import { maintenanceRequiredMessage, type TerminalBridge } from '../../../bridge'
+import { terminalUserRequiredMessage, type TerminalBridge } from '../../../bridge'
 
 const props = defineProps<{ bridge?: TerminalBridge }>()
 const terminalBackground = '#000000'
 const host = ref<HTMLDivElement>()
 const status = ref(props.bridge ? '' : '终端未连接')
-const maintenanceDialog = ref(false)
 let screen: Terminal | undefined
 let fit: FitAddon | undefined
 let observer: ResizeObserver | undefined
@@ -34,9 +32,7 @@ async function connect() {
     if (sessionId !== id) return
     sessionId = undefined
     const message = error instanceof Error ? error.message : ''
-    maintenanceDialog.value = message.includes(maintenanceRequiredMessage)
-    status.value = maintenanceDialog.value ? '运维账户未启用'
-      : message.includes('linuxcnc 桌面') ? '请在机床的 linuxcnc 桌面登录终端' : '终端连接失败'
+    status.value = message.includes(terminalUserRequiredMessage) ? terminalUserRequiredMessage : '终端连接失败'
   }
 }
 
@@ -70,8 +66,7 @@ onMounted(() => {
       terminal.write(event.text, () => { if (sessionId === event.id) bridge.consumed(event.id, event.text.length) })
     } else {
       sessionId = undefined
-      maintenanceDialog.value = event.maintenanceDisabled === true
-      status.value = maintenanceDialog.value ? '运维账户未启用' : event.code === 0 ? '会话已结束' : '终端登录失败或会话已中断'
+      status.value = event.code === 0 ? '会话已结束' : '终端会话已中断'
     }
   })
   observer = new ResizeObserver(() => fit?.fit())
@@ -91,19 +86,13 @@ onBeforeUnmount(() => {
 <template>
   <div class="terminal-workspace">
     <header class="terminal-header">
-      <h1 class="flex items-center gap-2">终端 <span v-if="bridge" class="font-mono text-sm font-normal text-muted-foreground">cnc_admin</span></h1>
+      <h1>终端</h1>
       <Button v-if="bridge && status" variant="ghost" size="sm" class="h-6" @click="connect">重新连接</Button>
     </header>
     <section aria-label="系统终端" class="terminal-panel">
       <div ref="host" class="min-h-0 min-w-0 flex-1" />
       <p v-if="status" role="status" class="pt-2 text-sm text-neutral-400">{{ status }}</p>
     </section>
-    <Dialog v-model:open="maintenanceDialog">
-      <DialogContent :aria-describedby="undefined" class="sm:max-w-sm">
-        <DialogTitle>{{ maintenanceRequiredMessage }}</DialogTitle>
-        <DialogClose as-child><Button>确定</Button></DialogClose>
-      </DialogContent>
-    </Dialog>
   </div>
 </template>
 

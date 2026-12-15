@@ -78,12 +78,10 @@ app.whenReady().then(async () => {
   ipcMain.on('terminal:close', (event, id) => { if (trustedSender(event)) terminal.close(id) })
   ipcMain.handle('system:info', event => { authorize(event); return getSystemInfo() })
   ipcMain.handle('maintenance-account:status', event => { authorize(event); return maintenanceStatus() })
-  ipcMain.handle('maintenance-account:set', async (event, enabled: unknown, password: unknown) => {
+  ipcMain.handle('maintenance-account:set', (event, enabled: unknown, password: unknown) => {
     authorize(event)
     if (!window?.isFocused()) throw new Error('请在机床屏幕上操作')
-    const state = await setMaintenanceEnabled(enabled, password)
-    if (!state) terminal.disconnect(true)
-    return state
+    return setMaintenanceEnabled(enabled, password)
   })
   ipcMain.handle('admin-sudo:status', event => { authorize(event); return adminSudoStatus() })
   ipcMain.handle('admin-sudo:setup-required', event => { authorize(event); return adminSetupRequired() })
