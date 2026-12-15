@@ -134,6 +134,37 @@ test('manual spindle and coolant controls use explicit operator input', async ({
   expect(await calls()).toContainEqual({ enabled: true })
 })
 
+test.describe('touch editing', () => {
+  test.use({ hasTouch: true })
+  test('the number pad edits the draft without sending a command or covering the stop button', async ({ page }) => {
+    await connect(page, ['X', 'Y', 'Z'], true)
+    const rpm = page.getByRole('spinbutton', { name: '目标 RPM' })
+    const pad = page.getByRole('group', { name: '数字键盘' })
+    const key = (name: string) => pad.getByRole('button', { name, exact: true })
+    await rpm.click()
+    await expect(pad).toHaveCount(0)
+    await rpm.tap()
+    await expect(pad).toBeInViewport({ ratio: 1 })
+    await expect(rpm).toHaveCSS('cursor', 'none')
+    const stop = page.getByRole('button', { name: '急停', exact: true })
+    expect((await stop.boundingBox())!.x + (await stop.boundingBox())!.width).toBeLessThan((await pad.boundingBox())!.x)
+    for (const digit of ['9', '0', '0', '.', '5']) await key(digit).tap()
+    await expect(rpm).toHaveValue('800')
+    await expect(pad.getByLabel('待输入数值')).toHaveText('900.5')
+    await page.screenshot({ path: test.info().outputPath('number-pad.png') })
+    await key('完成').tap()
+    await expect(rpm).toHaveValue('900.5')
+    await rpm.tap()
+    await key('清空').tap()
+    await key('取消输入').tap()
+    await expect(rpm).toHaveValue('900.5')
+    const calls = await page.evaluate(() => (window as unknown as { controlTestCalls: unknown[] }).controlTestCalls)
+    expect(calls.filter(item => typeof item === 'object')).toEqual([])
+    await page.mouse.move(25, 25)
+    await expect(rpm).not.toHaveCSS('cursor', 'none')
+  })
+})
+
 test('axis directions map to the requested controls and mouse release stops', async ({ page }) => {
   await connect(page)
   for (const [axis, direction, label] of [

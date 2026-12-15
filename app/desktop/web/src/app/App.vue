@@ -8,7 +8,9 @@ import { PreviewPanel } from '../features/preview'
 import { SettingsPanel } from '../features/settings'
 import { useControllerConnection } from '../connection/client'
 import { loadSystemInfo } from '../connection/system-info'
+import { useTouchMode } from './useTouchMode'
 
+const forceTouch = useTouchMode()
 const { state, error, start, stop, chooseProgram, startCycle, emergencyStop, resetEmergencyStop, setMachineControl, setSpindle, homeAll, submittingHome, axisProfiles } = useControllerConnection()
 const message = ref('')
 const showMessage = ref(false)
@@ -83,7 +85,7 @@ async function confirmEmergencyStopReset() {
     <PreviewPanel v-if="activeSection === 'preview'" :file="state.programFile" />
     <ManualControlPanel v-else-if="activeSection === 'control'" :state="state" :error="error" :profiles="axisProfiles" :submitting-home="submittingHome"
       @home="homeAll" @start="start" @stop="stop" @power="setMachineControl('power', $event)" @spindle="setSpindle" @flood="setMachineControl('flood', $event)" @feed="setMachineControl('feed', $event)" />
-    <SettingsPanel v-else-if="activeSection === 'settings'" :version="applicationVersion" :load-info="loadSystemInfo" :admin-sudo="adminSudo" :terminal-enabled="terminalEnabled" @update:terminal-enabled="setTerminalEnabled" />
+    <SettingsPanel v-else-if="activeSection === 'settings'" v-model:force-touch="forceTouch" :version="applicationVersion" :load-info="loadSystemInfo" :admin-sudo="adminSudo" :terminal-enabled="terminalEnabled" @update:terminal-enabled="setTerminalEnabled" />
     <TerminalPanel v-else-if="activeSection === 'terminal' && terminalEnabled" :bridge="terminal" />
   </WorkspacePage>
   <Dialog v-model:open="confirmReset">

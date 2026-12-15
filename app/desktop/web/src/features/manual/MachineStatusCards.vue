@@ -6,6 +6,7 @@ import { Crosshair, Drill, Droplets, Gauge } from '@lucide/vue'
 import { Button } from '@/components/ui/button'
 import { Card } from '@/components/ui/card'
 import { Switch } from '@/components/ui/switch'
+import NumberInput from './NumberInput.vue'
 import type { JogAxis, MachineReadings } from '../../../bridge'
 
 const props = defineProps<{ readings: MachineReadings | null; axes: readonly JogAxis[] }>()
@@ -51,7 +52,7 @@ function commitFeed(event: Event) {
       <div class="mt-2 flex flex-wrap items-center gap-2">
         <label class="flex items-center gap-1 text-sm">
           目标 RPM
-          <input type="number" step="any" placeholder="-" :min="readings?.spindleMin ?? 0" :max="readings?.spindleMax ?? undefined" :disabled="!readings?.canForward && !readings?.canReverse"
+          <NumberInput step="any" placeholder="-" :min="readings?.spindleMin ?? 0" :max="readings?.spindleMax ?? undefined" :disabled="!readings?.canForward && !readings?.canReverse"
             :value="target" @input="target = ($event.target as HTMLInputElement).value" class="w-20 rounded-md border px-2 py-1" />
         </label>
         <Button type="button" variant="outline" size="sm" :disabled="!readings?.canForward || !validRpm" @click="emit('spindle', 1, rpm)">正转</Button>

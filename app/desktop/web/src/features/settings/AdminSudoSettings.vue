@@ -1,7 +1,9 @@
 <script setup lang="ts">
 // Developer settings for the local administrator account.
 // 开发者选项：在机床桌面首次设密，并切换 cnc_admin 的 sudo 权限。
-import { onMounted, ref } from 'vue'
+import { inject, nextTick, onMounted, ref, shallowRef } from 'vue'
+import { useEventListener } from '@vueuse/core'
+import { ScreenKeyboard, touchInput } from '@/components/ui/touch'
 import { Button } from '@/components/ui/button'
 import { Dialog, DialogContent, DialogTitle } from '@/components/ui/dialog'
 import { Switch } from '@/components/ui/switch'
@@ -22,8 +24,38 @@ const error = ref('')
 const maintenancePassword = ref('')
 const password = ref('')
 const confirmation = ref('')
+const touch = inject(touchInput)
+const field = shallowRef<HTMLInputElement>()
+
+function selectField(event: Event) {
+  const input = event.target
+  if (!(input instanceof HTMLInputElement) || input.type !== 'password' || busy.value) return
+  if (event.type === 'click' ? !touch?.value : !field.value) return
+  field.value = input
+  nextTick(() => input.scrollIntoView({ block: 'nearest' }))
+}
+
+function typeKey(key: string) {
+  const input = field.value
+  if (!input || document.activeElement !== input || busy.value) return
+  const start = input.selectionStart ?? 0
+  const end = input.selectionEnd ?? start
+  const previous = start - (Array.from(input.value.slice(0, start)).pop()?.length ?? 0)
+  if (key === 'ArrowLeft' || key === 'ArrowRight') {
+    const next = end + (Array.from(input.value.slice(end))[0]?.length ?? 0)
+    const caret = key === 'ArrowLeft' ? (start === end ? previous : start) : (start === end ? next : end)
+    input.setSelectionRange(caret, caret)
+    return
+  }
+  const erase = key === 'Backspace'
+  input.setRangeText(erase ? '' : key, erase && start === end ? previous : start, end, 'end')
+  input.dispatchEvent(new Event('input', { bubbles: true }))
+}
+
+useEventListener(window, 'blur', () => { field.value = undefined })
 
 function close() {
+  field.value = undefined
   mode.value = null
   maintenancePassword.value = password.value = confirmation.value = ''
 }
@@ -52,6 +84,7 @@ async function edit(target: boolean) {
 }
 
 async function submit() {
+  field.value = undefined
   if (!props.bridge || !mode.value || mode.value === 'blocked' || busy.value) return
   error.value = ''
   if ((mode.value === 'enroll' || mode.value === 'maintenance-on') && password.value !== confirmation.value) {
@@ -105,22 +138,26 @@ async function submit() {
   </div>
   <p v-if="error && !mode" role="alert" class="mt-2 text-sm text-destructive">{{ error }}</p>
   <Dialog :open="mode !== null" @update:open="open => { if (!open && !busy) { close(); error = '' } }">
-    <DialogContent :aria-describedby="undefined" class="sm:max-w-sm">
+    <DialogContent :aria-describedby="undefined" :class="field
+      ? 'max-h-[calc(100svh-1rem)] grid-rows-[auto_minmax(0,1fr)_auto] gap-3 p-4 sm:max-w-3xl'
+      : 'sm:max-w-sm'">
       <DialogTitle>{{ mode ? titles[mode] : '' }}</DialogTitle>
       <Button v-if="mode === 'blocked'" @click="close">确定</Button>
-      <form v-else class="grid gap-4" @submit.prevent="submit">
+      <form v-else class="grid gap-4" :class="{ 'overflow-y-auto p-1': field }"
+        @click="selectField" @focusin="selectField" @submit.prevent="submit">
         <label v-if="mode === 'enroll'" class="grid gap-1.5">cnc-maint 运维密码
-          <input v-model="maintenancePassword" required type="password" autocomplete="current-password" class="rounded-md border bg-background px-3 py-2" />
+          <input v-model="maintenancePassword" required type="password" inputmode="none" autocomplete="current-password" class="rounded-md border bg-background px-3 py-2" />
         </label>
         <label class="grid gap-1.5">{{ mode === 'maintenance-on' ? '设置运维密码' : mode === 'maintenance-off' ? '当前运维密码' : mode === 'enroll' ? '设置新密码' : '管理员密码' }}
-          <input v-model="password" required type="password" :autocomplete="mode === 'enroll' || mode === 'maintenance-on' ? 'new-password' : 'current-password'" class="rounded-md border bg-background px-3 py-2" />
+          <input v-model="password" required type="password" inputmode="none" :autocomplete="mode === 'enroll' || mode === 'maintenance-on' ? 'new-password' : 'current-password'" class="rounded-md border bg-background px-3 py-2" />
         </label>
         <label v-if="mode === 'enroll' || mode === 'maintenance-on'" class="grid gap-1.5">确认新密码
-          <input v-model="confirmation" required type="password" autocomplete="new-password" class="rounded-md border bg-background px-3 py-2" />
+          <input v-model="confirmation" required type="password" inputmode="none" autocomplete="new-password" class="rounded-md border bg-background px-3 py-2" />
         </label>
         <p v-if="error" role="alert" class="text-sm text-destructive">{{ error }}</p>
         <Button type="submit" :disabled="busy">{{ mode === 'enroll' || mode === 'maintenance-on' ? '设置密码并开启' : '确认' }}</Button>
       </form>
+      <ScreenKeyboard v-if="field" @input="typeKey" @close="field = undefined" />
     </DialogContent>
   </Dialog>
 </template>
