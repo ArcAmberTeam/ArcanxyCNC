@@ -62,7 +62,7 @@ function accept() {
       <button type="button" aria-label="取消输入" @click="open = false"><X /></button>
       <button v-for="key in ['7','8','9','退格','4','5','6','清空','1','2','3','±','0','.']"
         :key="key" type="button" :aria-label="key" :class="{ modifier: key.length > 1 }"
-        :disabled="(key === '±' && input?.min === '0') || (key === '.' && input?.step === '1')" @click="press(key)">
+        :disabled="(key === '±' && !!input?.min && Number(input.min) >= 0) || (key === '.' && input?.step === '1')" @click="press(key)">
         <Delete v-if="key === '退格'" /><template v-else>{{ key }}</template>
       </button>
       <button type="button" class="accept" :disabled="draft === '-' || !Number.isFinite(Number(draft))" @click="accept">完成</button>

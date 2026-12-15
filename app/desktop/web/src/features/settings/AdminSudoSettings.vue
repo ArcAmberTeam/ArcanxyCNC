@@ -138,9 +138,7 @@ async function submit() {
   </div>
   <p v-if="error && !mode" role="alert" class="mt-2 text-sm text-destructive">{{ error }}</p>
   <Dialog :open="mode !== null" @update:open="open => { if (!open && !busy) { close(); error = '' } }">
-    <DialogContent :aria-describedby="undefined" :class="field
-      ? 'max-h-[calc(100svh-1rem)] grid-rows-[auto_minmax(0,1fr)_auto] gap-3 p-4 sm:max-w-3xl'
-      : 'sm:max-w-sm'">
+    <DialogContent :aria-describedby="undefined" class="account-dialog sm:max-w-sm">
       <DialogTitle>{{ mode ? titles[mode] : '' }}</DialogTitle>
       <Button v-if="mode === 'blocked'" @click="close">确定</Button>
       <form v-else class="grid gap-4" :class="{ 'overflow-y-auto p-1': field }"
@@ -157,7 +155,18 @@ async function submit() {
         <p v-if="error" role="alert" class="text-sm text-destructive">{{ error }}</p>
         <Button type="submit" :disabled="busy">{{ mode === 'enroll' || mode === 'maintenance-on' ? '设置密码并开启' : '确认' }}</Button>
       </form>
-      <ScreenKeyboard v-if="field" @input="typeKey" @close="field = undefined" />
+      <ScreenKeyboard v-if="field" class="account-keyboard" @input="typeKey" @close="field = undefined" />
     </DialogContent>
   </Dialog>
 </template>
+
+<style>
+.account-dialog:has(.account-keyboard) {
+  width: min(740px, 100vw - 32px);
+  max-width: none;
+  max-height: calc(100svh - 16px);
+  grid-template-rows: auto minmax(0, 1fr) auto;
+  gap: 12px;
+  padding: 16px;
+}
+</style>

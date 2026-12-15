@@ -20,6 +20,8 @@ test('touch typing stays inside the password dialog and never submits it', async
   const key = (name: string) => keyboard.getByRole('button', { name, exact: true })
   await first.tap()
   await expect(keyboard).toBeInViewport({ ratio: 1 })
+  await expect.poll(async () => (await key('a').boundingBox())!.width).toBeGreaterThanOrEqual(44)
+  await expect.poll(async () => (await key('a').boundingBox())!.height).toBeGreaterThanOrEqual(44)
   await expect(first).toHaveAttribute('type', 'password')
   await page.screenshot({ path: test.info().outputPath('dialog-keyboard.png') })
   for (const name of ['切换大小写', 'A', '1', '切换符号', '@', '退格', '#']) await key(name).tap()

@@ -17,6 +17,12 @@ html[data-touch] * {
   cursor: none !important;
 }
 
+html[data-touch] input[type="number"]::-webkit-inner-spin-button,
+html[data-touch] input[type="number"]::-webkit-outer-spin-button {
+  appearance: none;
+  margin: 0;
+}
+
 /* Increase the hit area without changing switch or row dimensions. */
 html[data-touch] [data-slot="switch"] {
   position: relative;

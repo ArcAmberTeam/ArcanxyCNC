@@ -63,7 +63,7 @@ function press(key: string) {
 button {
   flex: 1 1 0;
   min-width: 0;
-  height: clamp(42px, 7.4svh, 54px);
+  height: clamp(44px, 7.4svh, 54px);
   display: grid;
   place-items: center;
   border-radius: 10px;

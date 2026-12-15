@@ -145,6 +145,7 @@ test.describe('touch editing', () => {
     await expect(pad).toHaveCount(0)
     await rpm.tap()
     await expect(pad).toBeInViewport({ ratio: 1 })
+    await expect(key('±')).toBeDisabled()
     await expect(rpm).toHaveCSS('cursor', 'none')
     const stop = page.getByRole('button', { name: '急停', exact: true })
     expect((await stop.boundingBox())!.x + (await stop.boundingBox())!.width).toBeLessThan((await pad.boundingBox())!.x)
