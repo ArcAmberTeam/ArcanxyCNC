@@ -1,0 +1,6 @@
+[Desktop Entry]
+Type=Application
+Name=ArcanxyCNC Preview
+OnlyShowIn=XFCE;
+Exec=/usr/bin/python3 -I /usr/lib/arcanxy-kihon/preview.pyz login
+Terminal=false

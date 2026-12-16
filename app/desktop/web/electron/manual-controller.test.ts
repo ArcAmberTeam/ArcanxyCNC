@@ -6,7 +6,7 @@ import { RemoteError } from './session.js'
 const ready = () => ({
   connected: true, axes: ['X', 'Y', 'Z', 'B', 'C'], powered: true, estop: false,
   motionMode: 'world', linearUnits: 1, angularUnits: 1, commandState: 'idle',
-  capabilities: { 'jog.start': true, 'machine.estop': true },
+  capabilities: { 'jog.start': true, 'machine.estop': true, 'machine.power': true },
   axisLimits: Object.fromEntries(['X', 'Y', 'Z', 'B', 'C'].map(name => [name, { maxVelocity: 'BC'.includes(name) ? 3 : 10 }])),
 })
 
@@ -106,6 +106,101 @@ test('joint mode does not guess an axis to joint mapping or switch motion modes'
   assert.equal(peer.requests.filter(item => item.method === 'command.execute').length, 0)
 })
 
+test('unhomed joint jogging remains continuous while held and stops on release', async () => {
+  const { controller, peer, advance } = await setup()
+  Object.assign(peer.snapshot, {
+    motionMode: 'joint', kinematicsModel: 'trivkins', jointCount: 3,
+    axes: ['X', 'Y', 'Z'], jointMap: { X: [2], Y: [0], Z: [1] }, homed: [false, false, false],
+  })
+  await controller.poll()
+  assert.equal(controller.state.canJog, true)
+  assert.equal(controller.state.jogMode, 'joint')
+  assert.equal(controller.state.canHomeAll, false)
+  await controller.start({ axis: 'X', direction: -1, feedRate: 30 })
+  assert.deepEqual(peer.requests.at(-1)?.params, {
+    action: 'jog.start', payload: { axis: 'X', direction: -1, mode: 'joint', joint: 2, velocity: 0.5, increment: 0 },
+  })
+  await assert.rejects(controller.start({ axis: 'Y', direction: 1, feedRate: 30 }))
+  for (let sample = 0; sample < 20; sample++) {
+    advance(100)
+    controller.heartbeat()
+    await controller.poll()
+    controller.watchdog()
+    assert.equal(controller.state.jogging, true)
+    assert.deepEqual(peer.requests.at(-1), { method: 'session.status', params: { jog_lease: true } })
+  }
+  assert.deepEqual(peer.requests.filter(item => item.method === 'command.execute').map(item => item.params.action), ['jog.start'])
+  await controller.stop()
+  await controller.poll()
+  assert.equal(controller.state.jogging, false)
+  assert.deepEqual(peer.requests.at(-1), { method: 'session.status', params: { jog_lease: false } })
+  assert.deepEqual(peer.requests.filter(item => item.method === 'command.execute').map(item => item.params.action), ['jog.start', 'jog.stop'])
+})
+
+test('joint jogging refuses ambiguous, duplicate, missing and out-of-range mappings', async () => {
+  for (const jointMap of [{ X: [0, 1] }, { X: [0], Y: [0] }, { X: [3] }, { X: [-1] }, { X: [0.5] }, { X: ['0'] }, {}]) {
+    const { controller, peer } = await setup()
+    Object.assign(peer.snapshot, { motionMode: 'joint', axes: ['X'], kinematicsModel: 'trivkins', jointCount: 3, jointMap })
+    await controller.poll()
+    await assert.rejects(controller.start({ axis: 'X', direction: 1, feedRate: 30 }))
+    assert.equal(peer.requests.some(item => item.method === 'command.execute'), false)
+  }
+})
+
+test('continuous joint feeds follow linear and rotary machine units', async () => {
+  const { controller, peer } = await setup()
+  Object.assign(peer.snapshot, { motionMode: 'joint', kinematicsModel: 'trivkins', jointCount: 2,
+    axes: ['X', 'B'], jointMap: { X: [0], B: [1] }, linearUnits: 1 / 25.4, angularUnits: 2 })
+  await controller.poll()
+  await controller.start({ axis: 'X', direction: 1, feedRate: 30 })
+  let payload = peer.requests.at(-1)?.params.payload as Record<string, unknown>
+  assert.equal(payload.increment, 0)
+  assert.ok(Math.abs(Number(payload.velocity) - 0.5 / 25.4) < 1e-12)
+  await controller.stop()
+  await controller.poll()
+  await controller.start({ axis: 'B', direction: -1, feedRate: 30 })
+  payload = peer.requests.at(-1)?.params.payload as Record<string, unknown>
+  assert.equal(payload.increment, 0)
+  assert.equal(payload.velocity, 1)
+  await controller.stop()
+})
+
+test('changing the motion mode or joint mapping stops the existing jog', async () => {
+  for (const change of [{ motionMode: 'world' }, { jointMap: { X: [1], Y: [0], Z: [2] } }]) {
+    const { controller, peer } = await setup()
+    Object.assign(peer.snapshot, { motionMode: 'joint', kinematicsModel: 'trivkins', jointCount: 3,
+      axes: ['X', 'Y', 'Z'], jointMap: { X: [0], Y: [1], Z: [2] } })
+    await controller.poll()
+    await controller.start({ axis: 'X', direction: 1, feedRate: 30 })
+    Object.assign(peer.snapshot, change)
+    await controller.poll()
+    await controller.stop()
+    assert.equal(controller.state.jogging, false)
+    assert.equal(peer.requests.filter(item => item.params.action === 'jog.stop').length, 1)
+  }
+})
+
+test('power control requires explicit fresh input and does not reset estop or home', async () => {
+  const { controller, peer, advance } = await setup()
+  peer.snapshot.powered = false
+  await controller.poll()
+  for (const invalid of [undefined, 'true', 1]) await assert.rejects(controller.setPower(invalid))
+  await controller.setPower(true)
+  assert.deepEqual(peer.requests.filter(item => item.method === 'command.execute').map(item => item.params), [
+    { action: 'machine.power', payload: { enabled: true } },
+  ])
+  peer.snapshot.estop = true
+  await controller.poll()
+  await assert.rejects(controller.setPower(true))
+  peer.snapshot.estop = false
+  await controller.poll()
+  advance(501)
+  await assert.rejects(controller.setPower(true))
+  controller.watchdog()
+  assert.equal(controller.state.canSetPower, false)
+  assert.equal(controller.state.powered, null)
+})
+
 test('release before a queued start is sent revokes it', async () => {
   const { controller, peer } = await setup()
   let release!: () => void
@@ -156,13 +251,70 @@ test('lost command acknowledgement is never replayed after reconnect', async () 
   await controller.poll()
   assert.equal(peer.requests.filter(item => item.params.action === 'jog.start').length, 1)
   assert.equal(controller.state.jogging, false)
+  assert.equal(controller.state.error, 'Unknown command outcome')
   assert.equal(peer.requests.at(-1)?.params.jog_lease, false)
+})
+
+test('missing controller socket clears after a successful status read', async () => {
+  const { controller, peer, advance } = await setup()
+  peer.close()
+  const connect = peer.connect.bind(peer)
+  peer.connect = async () => { throw Object.assign(new Error('missing socket'), { code: 'ENOENT' }) }
+  await controller.poll()
+  assert.equal(controller.state.serviceConnected, false)
+  assert.equal(controller.state.error, '正在等待本机控制服务启动')
+  peer.connect = connect
+  advance(1001)
+  await controller.poll()
+  assert.equal(controller.state.serviceConnected, true)
+  assert.equal(controller.state.error, '')
+  assert.ok(peer.requests.every(item => item.method === 'session.status'))
 })
 
 test('emergency stop asserts estop explicitly and never toggles it off', async () => {
   const { controller, peer } = await setup()
   await controller.emergencyStop()
   assert.deepEqual(peer.requests.at(-1)?.params, { action: 'machine.estop', payload: { enabled: true } })
+})
+
+test('reset requires confirmation and fresh estop feedback, and sends only once until readback', async () => {
+  const { controller, peer, advance } = await setup()
+  await assert.rejects(controller.resetEmergencyStop(true))
+  peer.snapshot.estop = true
+  await controller.poll()
+  for (const missing of [false, undefined, 'true']) {
+    await assert.rejects(controller.resetEmergencyStop(missing), /确认机床无异常/)
+  }
+  const pending = controller.resetEmergencyStop(true)
+  await assert.rejects(controller.resetEmergencyStop(true), /正在等待/)
+  await controller.poll()
+  assert.equal(controller.state.estop, true)
+  peer.snapshot.estop = false
+  await controller.poll()
+  await pending
+  peer.snapshot.estop = true
+  await controller.poll()
+  advance(501)
+  controller.heartbeat()
+  await assert.rejects(controller.resetEmergencyStop(true))
+  controller.watchdog()
+  assert.equal(controller.state.estop, null)
+  assert.deepEqual(peer.requests.filter(item => item.method === 'command.execute').map(item => item.params), [
+    { action: 'machine.estop', payload: { enabled: false } },
+  ])
+})
+
+test('a stale snapshot after reset reports unknown feedback without sending another command', async () => {
+  const { controller, peer, advance } = await setup()
+  peer.snapshot.estop = true
+  await controller.poll()
+  const rejection = assert.rejects(controller.resetEmergencyStop(true), /无法确认急停是否解除/)
+  await controller.poll()
+  advance(501)
+  controller.watchdog()
+  await rejection
+  await controller.poll()
+  assert.equal(peer.requests.filter(item => item.method === 'command.execute').length, 1)
 })
 
 test('closing the window releases the connection and never reconnects', async () => {

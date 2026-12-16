@@ -120,12 +120,40 @@ pub(super) fn root_store() -> Result<Store> {
 }
 
 pub(super) fn machine_context() -> Result<(Manager, PathBuf, u32)> {
+    context(false)
+}
+
+// Only application updates may use the offline workspace. Hardware operations
+// still require a commissioned launcher and their independent safety checks.
+pub(super) fn application_context() -> Result<(Manager, PathBuf, u32)> {
+    context(true)
+}
+
+fn context(allow_setup: bool) -> Result<(Manager, PathBuf, u32)> {
     let config: Config = serde_json::from_slice(&trusted_read(Path::new(CONFIG))?)?;
     validate_config(&config)?;
-    let _launcher_config = trusted_read(&config.config)?;
     let uid = uid(&config.user)?;
     let socket = runtime(uid)?;
-    Ok((Manager::account(&config.user, uid), socket, uid))
+    let manager = Manager::account(&config.user, uid);
+    if allow_setup && !install::present(&config.config)? {
+        let setup: serde_json::Value = serde_json::from_slice(&trusted_read(Path::new(
+            "/etc/betterlinuxcnc/startup-configuration/launcher.json",
+        ))?)?;
+        if setup["schema_version"] != 1
+            || setup["mode"] != "setup"
+            || install::present(Path::new("/etc/betterlinuxcnc/.migration"))?
+            || install::present(Path::new("/etc/betterlinuxcnc/machine"))?
+            || !matches!(
+                manager.state(super::system::LAUNCHER)?,
+                UnitState::Stopped | UnitState::Masked
+            )
+        {
+            return Err("未确认离线配置状态，拒绝更新".into());
+        }
+    } else {
+        trusted_read(&config.config)?;
+    }
+    Ok((manager, socket, uid))
 }
 
 pub(super) fn apply() -> Result<()> {
@@ -149,7 +177,7 @@ fn apply_locked(store: &Store) -> Result<()> {
         "",
         0,
     ))?;
-    let (manager, socket, uid) = machine_context()?;
+    let (manager, socket, uid) = application_context()?;
     install::preflight(&socket, &manager, uid)?;
     // Never use a user's downloaded payload or manifest, even when the GUI says ready.
     release::fetch(store, "0")?;

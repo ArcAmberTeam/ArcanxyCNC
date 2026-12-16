@@ -1,0 +1,155 @@
+//! Produce deterministic commissioning files. No HAL command is executed here.
+use super::{motor_field, require, Mesa, Settings};
+use crate::{
+    axis_parameters::{self, Values},
+    ini,
+};
+use std::{collections::BTreeSet, io};
+
+pub(super) struct Rendered {
+    pub ini: String,
+    pub hal: String,
+    pub values: Values,
+}
+
+impl Mesa {
+    fn header(&self, values: &mut Values) -> io::Result<String> {
+        let mut hal =
+            String::from("# Commissioning parameters only. No enable or motion connections.\n");
+        if let Some(model) = &self.model {
+            require(model == "7i92", "当前机床模板仅支持 Mesa 7i92")?;
+            values.insert("mesa.model".into(), model.clone());
+        }
+        if let Some(ip) = self.address {
+            require(
+                !ip.is_unspecified()
+                    && !ip.is_loopback()
+                    && !ip.is_multicast()
+                    && !ip.is_broadcast()
+                    && ip.octets()[0] != 0
+                    && ip.octets()[0] < 240,
+                "Mesa 需要有效的单播 IPv4 地址",
+            )?;
+            values.insert("mesa.address".into(), ip.to_string());
+        }
+        if let Some(n) = self.stepgens {
+            require((1..=6).contains(&n), "步进通道数量应为 1 到 6")?;
+            values.insert("mesa.stepgens".into(), n.to_string());
+        }
+        if let (Some(_), Some(ip), Some(n)) = (&self.model, self.address, self.stepgens) {
+            hal.push_str(&format!(
+                "loadrt hostmot2\nloadrt hm2_eth board_ip=\"{ip}\" config=\"num_stepgens={n}\"\n"
+            ));
+        } else {
+            hal.push_str("# Mesa model, board address or channel count is not configured.\n");
+        }
+        Ok(hal)
+    }
+}
+
+//--------//
+// BEGIN: CommissioningRenderer
+impl Settings {
+    pub(super) fn render(&self, count: u8) -> io::Result<Rendered> {
+        let profile = self
+            .launcher
+            .profiles
+            .get(&count)
+            .ok_or_else(|| io::Error::other("无效轴方案"))?;
+        let layout = &profile.axes;
+        let mut text = format!(
+            "[KINS]\nJOINTS = {count}\nKINEMATICS = trivkins coordinates={layout}\n\n\
+             [TRAJ]\nCOORDINATES = {layout}\nLINEAR_UNITS = mm\nANGULAR_UNITS = degree\n\n\
+             [DISPLAY]\nDISPLAY = betterlinuxcnc\nGEOMETRY = {layout}\n\n\
+             [HAL]\nHALFILE = axis-{count}.hal\n\n\
+             [BETTERCNC_HOMING]\nMOTOR_MAPPING_VERIFIED = NO\nMOTOR_DIRECTIONS_VERIFIED = NO\n"
+        );
+        let mut changes = Values::new();
+        let mut fields = Values::new();
+        let mut hal = self.mesa.header(&mut fields)?;
+        let mut used = BTreeSet::new();
+        for (joint, letter) in layout.chars().enumerate() {
+            let axis = letter.to_string();
+            let kind = if "XYZ".contains(letter) {
+                "LINEAR"
+            } else {
+                "ANGULAR"
+            };
+            text.push_str(&format!(
+                "\n[AXIS_{letter}]\n\n[JOINT_{joint}]\nTYPE = {kind}\n"
+            ));
+            let config = &self.axes[&axis][&count];
+            require(
+                config.contains_key("maxFeed") && config.contains_key("acceleration"),
+                "每个轴都需设置最大速度和加速度",
+            )?;
+            let motor = &self.motors[&count][&axis];
+            for (name, raw) in config.iter().chain(motor) {
+                require(
+                    !name.contains('.')
+                        && !raw.is_empty()
+                        && raw.len() <= 64
+                        && motor_field(name) == motor.contains_key(name)
+                        && !(config.contains_key(name) && motor.contains_key(name)),
+                    "轴或电机参数格式无效",
+                )?;
+                if name == "direction" {
+                    require(
+                        matches!(raw.as_str(), "positive" | "negative"),
+                        "方向值无效",
+                    )?;
+                    if !motor.contains_key("scale") {
+                        fields.insert(format!("{letter}.direction"), raw.clone());
+                        continue;
+                    }
+                }
+                if name != "drive" {
+                    changes.insert(format!("{letter}.{name}"), raw.clone());
+                }
+            }
+            if let Some(raw) = motor.get("drive") {
+                let drive = raw
+                    .parse::<u8>()
+                    .map_err(|_| io::Error::other("驱动通道需要非负整数"))?;
+                require(
+                    drive < self.mesa.stepgens.unwrap_or(6) && used.insert(drive),
+                    "驱动通道超出范围或重复",
+                )?;
+                fields.insert(format!("{letter}.drive"), drive.to_string());
+            }
+        }
+        text = axis_parameters::edit(&text, count, &changes)?;
+        fields.extend(axis_parameters::values(&text, count)?);
+        for (joint, letter) in layout.chars().enumerate() {
+            let section = format!("JOINT_{joint}");
+            let get = |key| {
+                ini::get(&text, &section, key).ok_or_else(|| io::Error::other("缺少关节参数"))
+            };
+            let speed = get("MAX_VELOCITY")?;
+            let acceleration = get("MAX_ACCELERATION")?;
+            let scale = ini::get(&text, &section, "STEP_SCALE");
+            hal.push_str(&format!(
+                "\n# {letter} joint {joint}: maxvel={speed} maxaccel={acceleration} scale={}\n",
+                scale.unwrap_or("unset")
+            ));
+            if let (Some(model), Some(_), Some(_), Some(channel), Some(scale)) = (
+                &self.mesa.model,
+                self.mesa.address,
+                self.mesa.stepgens,
+                fields.get(&format!("{letter}.drive")),
+                scale,
+            ) {
+                let channel = channel.parse::<u8>().map_err(io::Error::other)?;
+                let pin = format!("hm2_{model}.0.stepgen.{channel:02}");
+                hal.push_str(&format!("setp {pin}.position-scale {scale}\nsetp {pin}.maxvel {speed}\nsetp {pin}.maxaccel {acceleration}\n"));
+            }
+        }
+        Ok(Rendered {
+            ini: text,
+            hal,
+            values: fields,
+        })
+    }
+}
+// END: CommissioningRenderer
+//--------//

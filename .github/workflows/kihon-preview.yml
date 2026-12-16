@@ -1,0 +1,59 @@
+name: Kihon desktop preview
+
+on:
+  workflow_call:
+
+permissions:
+  contents: read
+
+# Reusable workflows do not inherit the caller's Docker client environment.
+env:
+  DOCKER_CONFIG: /tmp/ci-docker-${{ github.run_id }}
+
+jobs:
+  publish:
+    name: Package offline Electron preview
+    if: github.event_name == 'push' && github.ref == 'refs/heads/kihon' && github.repository == 'ArcAmberTeam/ArcnOS'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@v6
+        with:
+          persist-credentials: false
+      - uses: actions/download-artifact@v8
+        with:
+          name: manual-control-desktop-${{ github.sha }}
+          path: input
+      - name: Build and validate the preview installer and incremental updates
+        run: |
+          mkdir output
+          docker run --rm --init --platform linux/amd64 \
+            --mount "type=bind,src=$GITHUB_WORKSPACE,dst=/workspace,readonly" \
+            --mount "type=bind,src=$GITHUB_WORKSPACE/output,dst=/output" \
+            --env "BUILD_SHA=$GITHUB_SHA" --env GITHUB_ACTIONS=true \
+            --workdir /workspace debian:13-slim bash .github/ci/kihon-preview.sh
+      - uses: actions/upload-artifact@v7
+        with:
+          name: kihon-installer-${{ github.sha }}
+          path: output/arcanxy-kihon-preview.deb
+          if-no-files-found: error
+          compression-level: 0
+          retention-days: 14
+      - uses: actions/upload-artifact@v7
+        with:
+          name: kihon-runtime-${{ github.sha }}
+          path: output/runtime.tar.gz
+          if-no-files-found: error
+          compression-level: 0
+          retention-days: 14
+      - uses: actions/upload-artifact@v7
+        with:
+          name: kihon-preview-${{ github.sha }}
+          path: |
+            output/desktop.tar.gz
+            output/preview.pyz
+            output/SOURCE_COMMIT
+            output/RUNTIME_SHA256
+          if-no-files-found: error
+          compression-level: 0
+          retention-days: 14

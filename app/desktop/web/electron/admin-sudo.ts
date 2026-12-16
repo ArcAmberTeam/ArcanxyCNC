@@ -4,14 +4,14 @@ import { maintenanceRequiredMessage } from '../bridge.js'
 
 const helper = '/usr/lib/betterlinuxcnc/account-management/cnc-maint/cnc-maint-account'
 
-type Operation = 'status' | 'enable' | 'disable' | 'admin-sudo-status' | 'admin-sudo-enable' | 'admin-sudo-disable' | 'admin-setup-required' | 'admin-sudo-enroll'
+type Operation = 'desktop-status' | 'enable' | 'disable' | 'admin-sudo-status' | 'admin-sudo-enable' | 'admin-sudo-disable' | 'admin-setup-required' | 'admin-sudo-enroll'
 
 function request(operation: Operation, input = ''): Promise<boolean> {
   return new Promise((resolve, reject) => {
     const child = execFile(helper, ['request', operation], {
       timeout: 20000, maxBuffer: 1024, encoding: 'utf8',
     }, (error, stdout) => {
-      if (error && ['status', 'enable', 'disable'].includes(operation)) {
+      if (error && ['desktop-status', 'enable', 'disable'].includes(operation)) {
         return reject(new Error(operation === 'disable' ? '关闭失败，请核对运维密码和本机桌面状态' : '无法确认运维账户状态，请检查机床桌面和账户服务'))
       }
       if (error) return reject(new Error(operation === 'admin-sudo-enroll'
@@ -30,7 +30,7 @@ function request(operation: Operation, input = ''): Promise<boolean> {
 }
 
 export function maintenanceStatus() {
-  return request('status')
+  return request('desktop-status')
 }
 
 export async function requireMaintenance() {

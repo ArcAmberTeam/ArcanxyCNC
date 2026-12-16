@@ -10,6 +10,10 @@ on:
 permissions:
   contents: read
 
+# Public base images must not depend on the hosted runner's Docker Hub login.
+env:
+  DOCKER_CONFIG: /tmp/ci-docker-${{ github.run_id }}
+
 concurrency:
   group: ${{ github.workflow }}-${{ github.ref }}
   cancel-in-progress: true
@@ -340,6 +344,11 @@ jobs:
             desktop-artifacts/
             app/desktop/web/test-results/
           if-no-files-found: ignore
+
+  kihon-preview:
+    if: github.event_name == 'push' && github.ref == 'refs/heads/kihon' && github.repository == 'ArcAmberTeam/ArcnOS'
+    needs: [source-checks, desktop-controls]
+    uses: ./.github/workflows/kihon-preview.yml
 
   deb-package:
     name: Debian - Release package and permission validation

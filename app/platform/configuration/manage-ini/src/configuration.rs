@@ -221,7 +221,7 @@ pub(super) fn ini_path(content: &str) -> io::Result<PathBuf> {
     Ok(path)
 }
 
-fn stopped() -> io::Result<()> {
+pub(super) fn stopped() -> io::Result<()> {
     let uid = crate::permissions::account_uid(c"linuxcnc").map_err(io::Error::other)?;
     for path in [
         PathBuf::from("/tmp/linuxcnc.lock"),
@@ -264,13 +264,7 @@ pub(super) fn update_lock() -> io::Result<fs::File> {
     Ok(file)
 }
 
-fn execute(request: Request) -> io::Result<Document> {
-    let target = match &request {
-        Request::Read { target } | Request::Save { target, .. } => target.clone(),
-    };
-    if !matches!(target.as_str(), "ini" | "launcher.json") {
-        return Err(io::Error::other("Unknown management target"));
-    }
+pub(super) fn configuration_lock(exclusive: bool) -> io::Result<fs::File> {
     // The launcher and every privileged save share this installation-owned lease.
     trusted(Path::new(LEASE))?;
     let lock = fs::OpenOptions::new()
@@ -281,7 +275,6 @@ fn execute(request: Request) -> io::Result<Document> {
     if !info.is_file() || info.nlink() != 1 {
         return Err(io::Error::other("Untrusted configuration lease"));
     }
-    let exclusive = matches!(request, Request::Save { .. });
     // SAFETY: lock remains open for the complete read/backup/write transaction.
     if unsafe {
         libc::flock(
@@ -298,6 +291,18 @@ fn execute(request: Request) -> io::Result<Document> {
             "Stop the CNC launcher before saving; another configuration operation may be active",
         ));
     }
+    Ok(lock)
+}
+
+fn execute(request: Request) -> io::Result<Document> {
+    let target = match &request {
+        Request::Read { target } | Request::Save { target, .. } => target.clone(),
+    };
+    if !matches!(target.as_str(), "ini" | "launcher.json") {
+        return Err(io::Error::other("Unknown management target"));
+    }
+    let exclusive = matches!(request, Request::Save { .. });
+    let _lease = configuration_lock(exclusive)?;
     let _update_lock = if exclusive {
         Some(update_lock()?)
     } else {
@@ -331,6 +336,15 @@ fn execute(request: Request) -> io::Result<Document> {
     } else {
         ini_path(&content)?;
     }
+    backup_stopped()?;
+    if load(&path)?.revision != expected {
+        return Err(io::Error::other("Configuration changed during backup"));
+    }
+    replace(&path, &content, &path)?;
+    load(&path)
+}
+
+pub(super) fn backup_stopped() -> io::Result<()> {
     stopped()?;
     let backup = Command::new("/usr/sbin/betterlinuxcnc-appliance")
         .arg("backup")
@@ -346,12 +360,7 @@ fn execute(request: Request) -> io::Result<Document> {
             "Backup failed; configuration was not changed",
         ));
     }
-    stopped()?;
-    if load(&path)?.revision != expected {
-        return Err(io::Error::other("Configuration changed during backup"));
-    }
-    replace(&path, &content, &path)?;
-    load(&path)
+    stopped()
 }
 
 pub(super) fn replace(path: &Path, content: &str, attributes: &Path) -> io::Result<()> {

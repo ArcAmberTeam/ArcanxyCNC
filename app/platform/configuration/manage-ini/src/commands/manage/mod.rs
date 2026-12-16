@@ -14,6 +14,6 @@ pub(crate) fn parse(arguments: &[OsString]) -> Result<Target, &'static str> {
 
 pub(crate) fn print_help() {
     for target in targets::ALL {
-        println!("  {NAME} {}", target.name);
+        println!("  pa {NAME} {}   (cnc-maint · 正式机床配置)", target.name);
     }
 }

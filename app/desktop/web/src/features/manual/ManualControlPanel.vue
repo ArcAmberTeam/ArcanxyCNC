@@ -14,7 +14,7 @@ import AxisConfigurationPanel from './AxisConfigurationPanel.vue'
 import MachineStatusCards from './MachineStatusCards.vue'
 
 const props = defineProps<{ state: ControlState; error: string; profiles?: AxisProfileBridge; submittingHome: boolean }>()
-const emit = defineEmits<{ start: [request: JogRequest]; stop: []; home: [confirmed: true]; spindle: [direction: -1 | 0 | 1, rpm?: number]; flood: [enabled: boolean]; feed: [ratio: number] }>()
+const emit = defineEmits<{ start: [request: JogRequest]; stop: []; home: [confirmed: true]; power: [enabled: boolean]; spindle: [direction: -1 | 0 | 1, rpm?: number]; flood: [enabled: boolean]; feed: [ratio: number] }>()
 const showAxes = ref(false)
 const showConfiguration = ref(false)
 const browserPreview = !!previewFiles && !window.cncControl
@@ -53,7 +53,7 @@ const rotaryPads = computed(() => {
   }
   return pads
 })
-const linearFeed = 100
+const linearFeed = 900
 const rotaryFeed = 30
 function start(axis: JogAxis, direction: JogDirection) {
   const limit = props.state.axes[axis]?.maxFeed
@@ -102,13 +102,16 @@ onUnmounted(() => emit('stop'))
           </DialogTrigger>
           <DialogContent class="sm:max-w-sm" :show-close-button="false">
             <DialogTitle>确认回零</DialogTitle>
-            <DialogDescription>请确认各轴回零路径无遮挡，人员已离开运动范围。确认后，机床将自动使能并按配置顺序回零。</DialogDescription>
+            <DialogDescription>请确认各轴回零路径无遮挡，人员已离开运动范围。确认后，机床将解除急停、自动使能并按配置顺序回零。</DialogDescription>
             <DialogFooter>
               <DialogClose as-child><Button type="button" variant="outline">取消</Button></DialogClose>
               <Button type="button" :disabled="!state.canHomeAll || submittingHome" @click="confirmHome">确认无遮挡并回零</Button>
             </DialogFooter>
           </DialogContent>
         </Dialog>
+        <Button type="button" variant="outline" :disabled="!state.canSetPower || state.powered === null" @click="emit('power', !state.powered)">
+          {{ state.powered ? '关闭使能' : '使能' }}
+        </Button>
       </div>
 
       <AxisConfigurationPanel v-if="showConfiguration" :bridge="profiles" :readings="state.readings"
@@ -125,7 +128,7 @@ onUnmounted(() => emit('stop'))
       <div v-else class="axis-modules" :class="{ 'linear-only': !rotaryPads.length }">
         <section v-if="xy.length" class="axis-module" aria-labelledby="xy-title">
           <h2 id="xy-title">{{ xy.join('') }}</h2>
-          <AxisJogPad :label="xy.join('')" :vertical-axis="xy.includes('Y') ? 'Y' : 'X'" :horizontal-axis="xy.length === 2 ? 'X' : undefined" :state="state" @start="start" @stop="emit('stop')" />
+          <AxisJogPad :label="xy.join('')" :vertical-axis="xy.includes('X') ? 'X' : 'Y'" :horizontal-axis="xy.length === 2 ? 'Y' : undefined" :state="state" @start="start" @stop="emit('stop')" />
         </section>
 
         <section v-if="displayedAxes.includes('Z')" class="axis-module" aria-labelledby="z-title">

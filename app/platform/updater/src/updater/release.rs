@@ -311,7 +311,8 @@ mod tests {
         release.assets.push(asset("betterlinuxcnc_2.0_amd64.deb"));
         assert!(select_package(&release, "amd64").is_err());
         for url in [
-            "http://github.com/ArcAmberTeam/ArcanxyCNC/releases/download/v1/a.deb",
+            "http://github.com/ArcAmberTeam/ArcnOS/releases/download/v1/a.deb",
+            "https://github.com/ArcAmberTeam/ArcanxyCNC/releases/download/v1/a.deb",
             "https://github.com/ArcAmberTeam/ArcAmberCNC/releases/download/v1/a.deb",
             "https://example.org/a.deb",
             "https://github.com/other/repo/releases/download/v1/a.deb",
@@ -333,7 +334,7 @@ mod tests {
                 "assets": [{
                     "name": "betterlinuxcnc_26.10.27.1_amd64.deb",
                     "size": 9233490,
-                    "browser_download_url": "https://github.com/ArcAmberTeam/ArcanxyCNC/releases/download/v26.10.27.1/betterlinuxcnc_26.10.27.1_amd64.deb"
+                    "browser_download_url": "https://github.com/ArcAmberTeam/ArcnOS/releases/download/v26.10.27.1/betterlinuxcnc_26.10.27.1_amd64.deb"
                 }]
             }"#,
         )

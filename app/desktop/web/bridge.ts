@@ -17,6 +17,7 @@ export interface AxisOperation {
   message: string
 }
 export interface AxisProfileStatus {
+  setup?: boolean
   profiles: AxisProfile[]
   selected_axis_count?: AxisCount | null
   configured_axis_count: AxisCount | null
@@ -62,9 +63,11 @@ export interface AdminSudoBridge {
   setEnabled(enabled: boolean, password: string): Promise<boolean>
 }
 
+export const terminalUserRequiredMessage = '请使用普通 Linux 桌面账户打开终端'
+
 export type TerminalEvent =
   | { id: string; kind: 'data'; text: string }
-  | { id: string; kind: 'exit'; code: number; maintenanceDisabled?: boolean }
+  | { id: string; kind: 'exit'; code: number }
 
 export interface TerminalBridge {
   setEnabled(enabled: boolean): void
@@ -111,10 +114,14 @@ export interface ControlState {
   serviceConnected: boolean
   connected: boolean
   canJog: boolean
+  jogMode: 'joint' | 'world' | null
+  canSetPower: boolean
+  powered: boolean | null
   canHomeAll: boolean
   programFile: string | null
   canStartCycle: boolean
   canEstop: boolean
+  estop: boolean | null
   jogging: boolean
   activeAxes: readonly ActiveAxis[] | null
   axes: Partial<Record<JogAxis, { maxFeed: number; unit: 'mm' | 'deg' }>>
@@ -124,6 +131,7 @@ export interface ControlState {
 }
 
 export interface ControlBridge {
+  setPower(enabled: boolean): Promise<void>
   homeAll(clearanceConfirmed: true): Promise<void>
   setSpindle(direction: -1 | 0 | 1, rpm?: number): Promise<void>
   setFlood(enabled: boolean): Promise<void>
@@ -135,12 +143,13 @@ export interface ControlBridge {
   chooseProgram(): Promise<void>
   startCycle(file: string): Promise<void>
   emergencyStop(): Promise<void>
+  resetEmergencyStop(confirmed: true): Promise<void>
   heartbeat(): void
 }
 
 export function offlineState(reason: string): ControlState {
   return {
-    serviceConnected: false, connected: false, canJog: false, canHomeAll: false, canEstop: false,
+    serviceConnected: false, connected: false, canJog: false, jogMode: null, canSetPower: false, powered: null, canHomeAll: false, canEstop: false, estop: null,
     programFile: null, canStartCycle: false, jogging: false, axes: {}, activeAxes: null, readings: null, reason, error: '', commandState: 'disconnected',
   }
 }

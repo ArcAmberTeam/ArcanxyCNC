@@ -7,6 +7,7 @@ mod cam;
 mod document;
 mod editor;
 mod input;
+pub(crate) mod json_editor;
 mod language;
 mod motion;
 mod screen;

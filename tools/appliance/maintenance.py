@@ -12,8 +12,19 @@ from pathlib import Path
 LOG_ROOT = Path("/var/log/betterlinuxcnc/launcher")
 ALLOWED = ("help", "version", "status", "logs", "diagnostics", "axis-status")
 PA_COMMANDS = (
+    ("pa",),
+    ("pa", "help"),
+    ("pa", "--help"),
+    ("pa", "manage"),
     ("pa", "manage", "ini"),
     ("pa", "manage", "launcher.json"),
+    ("pa", "manage", "motors.json"),
+    ("pa", "manage", "mesa.json"),
+    *(
+        ("pa", "manage", prefix + axis + ".json")
+        for axis in "XYZBCxyzbc"
+        for prefix in ("", "axes/")
+    ),
 )
 RUN_NAME = re.compile(r"[0-9]{8}-[0-9]{6}-[1-9][0-9]*")
 LOG_NAME = re.compile(r"(?:controller|linuxcnc|cam-link)-[1-9][0-9]*\.log")

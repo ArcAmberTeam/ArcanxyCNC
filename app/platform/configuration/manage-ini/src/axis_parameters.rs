@@ -11,7 +11,7 @@ use std::{
 
 const LAUNCHER: &str = "/etc/betterlinuxcnc/launcher.json";
 pub(super) const HEADER: &str = "; BetterLinuxCNC axis profile from ";
-type Values = BTreeMap<String, String>;
+pub(super) type Values = BTreeMap<String, String>;
 
 #[derive(Deserialize)]
 #[serde(tag = "operation", rename_all = "snake_case", deny_unknown_fields)]
@@ -107,7 +107,7 @@ fn number(raw: &str) -> io::Result<f64> {
         .ok_or_else(|| io::Error::other("参数需要有限数值"))
 }
 
-const FIELDS: &[&str] = &[
+pub(super) const FIELDS: &[&str] = &[
     "min",
     "max",
     "maxFeed",
@@ -516,7 +516,7 @@ fn save_active(count: u8, change: &Edit) -> io::Result<()> {
     Ok(())
 }
 
-fn service() -> io::Result<serde_json::Value> {
+pub(super) fn peer_uid() -> io::Result<libc::uid_t> {
     #[cfg(target_os = "linux")]
     {
         use std::os::fd::AsFd;
@@ -538,15 +538,25 @@ fn service() -> io::Result<serde_json::Value> {
         {
             return Err(io::Error::last_os_error());
         }
-        let uid = crate::permissions::account_uid(c"linuxcnc").map_err(io::Error::other)?;
-        if uid == 0
-            || len as usize != std::mem::size_of::<libc::ucred>()
-            || unsafe { cred.assume_init().uid } != uid
-        {
+        if len as usize != std::mem::size_of::<libc::ucred>() {
             return Err(io::Error::other("未授权的轴参数请求"));
         }
+        // SAFETY: SO_PEERCRED returned a full ucred above.
+        Ok(unsafe { cred.assume_init().uid })
     }
-    let request: Request = serde_json::from_slice(&input(16384)?)?;
+    #[cfg(not(target_os = "linux"))]
+    Err(io::Error::other("Linux peer credentials required"))
+}
+
+fn operator_request() -> io::Result<Request> {
+    let uid = peer_uid()?;
+    if uid == 0 || crate::permissions::account_uid(c"linuxcnc") != Ok(uid) {
+        return Err(io::Error::other("未授权的轴参数请求"));
+    }
+    Ok(serde_json::from_slice(&input(16384)?)?)
+}
+
+pub(super) fn installed_profile(request: Request) -> io::Result<serde_json::Value> {
     let count = match &request {
         Request::Read { count } | Request::Save { count, .. } => *count,
     };
@@ -584,7 +594,9 @@ fn service() -> io::Result<serde_json::Value> {
 fn command(args: &[String]) -> io::Result<()> {
     match args {
         [op] if op == "axis-parameters" => {
-            let reply = service().unwrap_or_else(|e| serde_json::json!({"error":e.to_string()}));
+            let reply = operator_request()
+                .and_then(installed_profile)
+                .unwrap_or_else(|e| serde_json::json!({"error":e.to_string()}));
             serde_json::to_writer(io::stdout(), &reply)?;
         }
         [op, name] => {
@@ -610,7 +622,12 @@ fn command(args: &[String]) -> io::Result<()> {
             match op.as_str() {
                 "seed-axis" | "stage-axis" => {
                     let text = String::from_utf8(input(65536)?).map_err(io::Error::other)?;
-                    if !text.starts_with(HEADER) {
+                    // A migration may preserve the original headerless active preset,
+                    // but cannot substitute caller-provided contents for that source.
+                    if !text.starts_with(HEADER)
+                        && (op != "stage-axis"
+                            || configuration::load(&active.with_file_name(name))?.content != text)
+                    {
                         return Err(io::Error::other("Missing preset source"));
                     }
                     check_layout(&text, count)?;

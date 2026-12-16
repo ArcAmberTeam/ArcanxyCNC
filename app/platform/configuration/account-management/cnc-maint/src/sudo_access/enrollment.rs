@@ -96,6 +96,7 @@ pub(crate) fn enroll(input: &str) -> Result<bool> {
         return Err("Administrator setup unavailable".into());
     }
     authenticate("cnc-maint", maintenance_password)?;
+    super::prepare_grant()?;
     set_password("cnc_admin", new_password)?;
     finish()?;
     authenticate("cnc_admin", new_password)?;

@@ -228,7 +228,17 @@ class MaintenanceTests(unittest.TestCase):
     def test_management_routes_exact_targets_without_a_shell_or_environment_inheritance(
         self,
     ):
-        for target in ("ini", "launcher.json"):
+        for target in (
+            "ini",
+            "launcher.json",
+            "axes/X.json",
+            "Y.json",
+            "z.json",
+            "B.json",
+            "C.json",
+            "motors.json",
+            "mesa.json",
+        ):
             with self.subTest(target=target):
                 with (
                     patch.object(sys, "argv", [str(SCRIPT)]),

@@ -39,6 +39,18 @@ fn invoke(arguments: &[&str], input: &[u8], account: Option<&str>) -> Output {
 }
 
 #[test]
+fn any_account_can_select_the_registered_json_documents() {
+    for account in [None, Some("nobody"), Some("root"), Some("cnc-maint")] {
+        let result = invoke(&["manage", "X.json"], b"", account);
+        assert!(result.status.success(), "{result:?}");
+        assert!(String::from_utf8_lossy(&result.stdout).contains("axes/X.json"));
+        assert!(!invoke(&["manage", "../X.json"], b"", account)
+            .status
+            .success());
+    }
+}
+
+#[test]
 fn rejects_other_accounts_and_root_despite_spoofed_environment() {
     for account in [None, Some("root")] {
         let result = invoke(&["manage", "ini"], b"", account);

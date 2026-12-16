@@ -17,6 +17,9 @@ npm ci --no-audit --no-fund
 node scripts/check-boundaries.mjs --self-test
 npm run build
 npm run test:protocol
+# Exercise the real PTY as a regular desktop user in this disposable container.
+useradd --create-home --shell /bin/sh terminal-test
+runuser -u terminal-test -- node --test dist-electron/electron/maintenance-terminal.test.js
 npx playwright install --with-deps chromium
 xvfb-run -a npm run test:ui
 xvfb-run -a ./node_modules/.bin/electron --no-sandbox . --smoke-test --socket /tmp/no-controller-for-startup.sock

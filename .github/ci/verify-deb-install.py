@@ -7,15 +7,19 @@ import grp
 import hashlib
 import json
 import os
+import pty
 import pwd
 import re
 import secrets
+import select
 import socket
 import threading
 import stat
 import subprocess
 import sys
 import tempfile
+import termios
+import time
 import tomllib
 from pathlib import Path
 
@@ -168,6 +172,13 @@ def verify_maintenance_account():
     finally:
         listener.close()
         endpoint.unlink(missing_ok=True)
+
+
+def verify_sleep_policy():
+    config = configparser.ConfigParser(interpolation=None, strict=False)
+    config.read_string(run("systemd-analyze", "cat-config", "systemd/sleep.conf").stdout)
+    for key in ("AllowSuspend", "AllowHibernation", "AllowHybridSleep", "AllowSuspendThenHibernate"):
+        require(not config.getboolean("Sleep", key, fallback=True), f"System sleep mode is enabled: {key}")
 
 
 def verify_xsession_entry():
@@ -374,6 +385,151 @@ def verify_installed_homing(source, version):
     print("PASS installed HOMEMOD ELF, 20 public exports and fixed source/header provenance")
 
 
+def verify_pa_editor(helper):
+    """Run installed nano through both public terminals and a disposable service socket."""
+    address = "/run/betterlinuxcnc-startup-config.sock"
+    operator = pwd.getpwnam("linuxcnc")
+    maintenance = pwd.getpwnam("cnc-maint")
+    with socket.socket(socket.AF_UNIX) as server:
+        server.bind(address)
+        os.chown(address, operator.pw_uid, maintenance.pw_gid)
+        os.chmod(address, 0o660)
+        server.listen(4)
+        try:
+            for user, command in (
+                (operator, ["/usr/bin/pa", "manage", "X.json"]),
+                (maintenance, ["/usr/bin/python3", "-I", "/usr/lib/betterlinuxcnc/appliance/maintenance.py"]),
+                (pwd.getpwnam("cnc_admin"), ["/usr/bin/pa", "manage", "X.json"]),
+                (pwd.getpwnam("nobody"), ["/usr/bin/pa", "manage", "axes/X.json"]),
+            ):
+                master, slave = pty.openpty()
+                termios.tcsetwinsize(slave, (23, 90))
+                child = subprocess.Popen(
+                    command, stdin=slave, stdout=slave, stderr=slave, cwd="/",
+                    user=user.pw_uid, group=user.pw_gid, extra_groups=[],
+                    env={"TERM": "xterm-256color", "LANG": "C.UTF-8", "SSH_ORIGINAL_COMMAND": "pa manage axes/X.json"},
+                )
+                os.close(slave)
+
+                def expect(text):
+                    output = b""
+                    deadline = time.monotonic() + 15
+                    while text.encode() not in output:
+                        ready, _, _ = select.select([server, master], [], [], 0.25)
+                        if server in ready:
+                            connection, _ = server.accept()
+                            with connection:
+                                subprocess.run([helper, "serve"], stdin=connection, stdout=connection, check=True, timeout=15)
+                        if master in ready:
+                            try:
+                                output += os.read(master, 65536)
+                            except OSError as error:
+                                raise RuntimeError(f"PA stopped before {text}: {output[-1500:]!r}") from error
+                        require(time.monotonic() < deadline, f"PA timeout waiting for {text}: {output[-1500:]!r}")
+                    return output
+
+                try:
+                    first = expect("^S" if user in (maintenance, operator) else "sudo pa manage")
+                    require(b"X.json" in first and b"maxFeed" in first, f"Nano did not open axis JSON: {first[-1600:]!r}")
+                    os.write(master, b"\x14feed")
+                    expect("mm/min")
+                    os.write(master, b"\x14")
+                    expect("^D")
+                    if user not in (maintenance, operator):
+                        os.write(master, b" \x04")
+                        require(child.wait(timeout=6) == 0, "Could not discard an unprivileged edit")
+                        continue
+                    os.write(master, b"z\x13")
+                    expect("Error")
+                    os.write(master, b"\x1a \x13")
+                    expect("Saved")
+                    os.write(master, b"x\x04")
+                    require(child.wait(timeout=6) == 0, "Ctrl+D did not discard unsaved changes")
+                finally:
+                    os.close(master)
+                    if child.poll() is None:
+                        child.terminate()
+                        child.wait(timeout=5)
+        finally:
+            os.unlink(address)
+    print("PASS installed PA local and SSH editor, completion, rejected writes, undo, save and discard")
+
+
+def verify_startup_configuration():
+    """Use real peer credentials on a disposable Unix socket, without starting a service."""
+    helper = "/usr/lib/betterlinuxcnc/manage-ini/betterlinuxcnc-startup-config"
+    root = Path("/etc/betterlinuxcnc/startup-configuration")
+    launcher = root.parent / "launcher.json"
+    saved = launcher.read_bytes()
+    require(json.loads(saved) == {"ciFixture": True}, "Unexpected machine fixture")
+    client = """
+import socket, sys
+with socket.socket(socket.AF_UNIX) as connection:
+    connection.settimeout(20)
+    connection.connect(sys.argv[1])
+    connection.sendall(sys.argv[2].encode())
+    connection.shutdown(socket.SHUT_WR)
+    print(connection.makefile().read())
+"""
+
+    def request(payload):
+        with tempfile.TemporaryDirectory(dir="/run") as tmp, socket.socket(socket.AF_UNIX) as server:
+            address = str(Path(tmp) / "request.sock")
+            os.chmod(tmp, 0o711)
+            server.bind(address)
+            os.chown(address, pwd.getpwnam("linuxcnc").pw_uid, -1)
+            os.chmod(address, 0o600)
+            server.listen(1)
+            server.settimeout(10)
+            with subprocess.Popen(
+                ["runuser", "-u", "linuxcnc", "--", "python3", "-c", client, address, json.dumps(payload)],
+                stdout=subprocess.PIPE, text=True,
+            ) as peer:
+                connection, _ = server.accept()
+                with connection:
+                    subprocess.run([helper, "serve"], stdin=connection, stdout=connection, check=True, timeout=20)
+                output, _ = peer.communicate(timeout=20)
+                require(peer.returncode == 0, "Operator client failed")
+                return json.loads(output)
+
+    launcher.unlink()
+    try:
+        initial = request({"operation": "read", "count": 5})
+        require(initial["values"]["axes"] == "XYZBC", "Five-axis JSON defaults unavailable")
+        edit = {"operation": "save", "count": 5, "revision": initial["revision"], "changes": {
+            "X.maxFeed": "120", "X.scale": "320", "X.direction": "negative", "X.drive": "2",
+            "mesa.model": "7i92", "mesa.address": "192.0.2.7", "mesa.stepgens": "5",
+        }}
+        result = request(edit)
+        require("error" not in result, f"Setup write failed: {result}")
+        require("error" in request(edit), "Stale profile revision accepted")
+        run(helper, "init")
+        require(request({"operation": "read", "count": 5}) == result, "Reprovision reset local edits")
+        require(json.loads((root / "axes/X.json").read_text())["5"]["maxFeed"] == "120", "Axis save lost")
+        require(json.loads((root / "motors.json").read_text())["5"]["X"]["drive"] == "2", "Drive save lost")
+        require(json.loads((root / "mesa.json").read_text())["address"] == "192.0.2.7", "Mesa save lost")
+        require("MAX_VELOCITY = 2\n" in (root / "generated/axis-5.ini").read_text(), "INI not regenerated")
+        require("stepgen.02.position-scale -320" in (root / "generated/axis-5.hal").read_text(), "HAL not regenerated")
+        for target in ("launcher.json", "mesa.json", "motors.json", "X.json", "Y.json", "Z.json", "B.json", "C.json"):
+            doc = request({"operation": "read_json", "target": target})
+            require(json.loads(doc["content"]) == json.loads((root / doc["label"]).read_text()), "PA read mismatch")
+        require("error" in request({"operation": "read_json", "target": "../mesa.json"}), "Arbitrary path accepted")
+        doc = request({"operation": "read_json", "target": "axes/X.json"})
+        values = json.loads(doc["content"])
+        save = {"operation": "save_json", "target": "axes/X.json", "revision": doc["revision"], "content": "{}"}
+        require("error" in request(save), "Incomplete JSON accepted")
+        values["5"]["maxFeed"] = "240"
+        save["content"] = json.dumps(values)
+        require(request(save)["revision"] != doc["revision"], "PA save did not change revision")
+        require("error" in request(save), "PA accepted a stale revision")
+        require("stepgen.02.maxvel 4\n" in (root / "generated/axis-5.hal").read_text(), "PA did not regenerate HAL")
+        verify_pa_editor(helper)
+        require(json.loads((root / "axes/X.json").read_text()) == values, "Editor discard lost saved values")
+        require(not launcher.exists(), "Setup activated a machine")
+    finally:
+        launcher.write_bytes(saved)
+
+
 def verify_pa_configuration():
     """Exercise the installed fixed helper through the actual maintenance sudo grant."""
     helper = "/usr/lib/betterlinuxcnc/manage-ini/pa-config"
@@ -432,6 +588,25 @@ def verify_pa_configuration():
         request({"operation": "save", "target": "launcher.json", "revision": current_launcher["revision"],
                  "content": json.dumps({"ini": str(ini), "startup_timeout": 60})})
         require(json.loads(launcher.read_text())["startup_timeout"] == 60, "Launcher save was lost")
+        # Atomic migrations retain headerless installed presets through the Rust writer.
+        original = machine / "axis-5.ini"
+        require(not original.exists(), "Axis staging fixture must not replace an existing preset")
+        preset = "[KINS]\nJOINTS = 5\nKINEMATICS = trivkins coordinates=XYZBC\n[TRAJ]\nCOORDINATES = XYZBC\n"
+        original.write_text(preset)
+        original.chmod(0o644)
+        try:
+            with tempfile.TemporaryDirectory(prefix=".axis-upgrade-", dir=launcher.parent) as stage:
+                run(helper, "stage-axis", "axis-5.ini", input=preset, cwd=stage)
+                require((Path(stage) / original.name).read_text() == preset, "Rust staging changed the installed preset")
+                (Path(stage) / original.name).unlink()
+                rejected = subprocess.run([helper, "stage-axis", "axis-5.ini"], input=preset + "; changed\n",
+                                          cwd=stage, text=True, capture_output=True)
+                require(rejected.returncode != 0 and not (Path(stage) / original.name).exists(), "Headerless staging accepted changed source")
+            rejected = subprocess.run([helper, "seed-axis", "axis-5.ini"], input=preset, text=True, capture_output=True)
+            require(rejected.returncode != 0, "Seeding accepted a headerless profile")
+            require(original.read_text() == preset, "Staging changed its source")
+        finally:
+            original.unlink()
         ini.unlink()
         ini.symlink_to("/etc/passwd")
         request({"operation": "read", "target": "ini"}, ok=False)
@@ -616,8 +791,11 @@ def main():
     for name in ("/usr/lib/betterlinuxcnc", "/usr/share/betterlinuxcnc", "/usr/share/doc/betterlinuxcnc"):
         ownership(name, "root", "root", 0o755)
     verify_xsession_entry()
+    verify_sleep_policy()
     for name, directory in (
         ("betterlinuxcnc-axis-profile@.service", "/usr/lib/systemd/system"),
+        ("betterlinuxcnc-startup-config.socket", "/usr/lib/systemd/system"),
+        ("betterlinuxcnc-startup-config@.service", "/usr/lib/systemd/system"),
         ("00-betterlinuxcnc-axis-settings.rules", "/usr/share/polkit-1/rules.d"),
     ):
         installed = Path(directory) / name
@@ -631,6 +809,13 @@ def main():
     identities = accounts_and_paths()
     verify_maintenance_account()
     require(not Path("/etc/betterlinuxcnc/launcher.json").exists(), "Package imported a machine configuration")
+    setup = json.loads(run("runuser", "-u", "linuxcnc", "--", "betterlinuxcnc-launch", "--check",
+                           "--config", "/etc/betterlinuxcnc/launcher.json").stdout)
+    require(setup["setup"] and setup["selected_axis_count"] == 3, "Missing startup settings")
+    require(setup["configured_axis_count"] is None, "Offline settings incorrectly reported as commissioned")
+    for args in ([], ["--config", "/etc/betterlinuxcnc/startup-configuration/launcher.json"]):
+        result = run("runuser", "-u", "linuxcnc", "--", "betterlinuxcnc-launch", "--check", *args, cwd="/")
+        require(json.loads(result.stdout) == setup, "Startup configuration entry points disagree")
     require(not Path("/etc/lightdm/lightdm.conf.d/90-betterlinuxcnc.conf").exists(), "Package activated display policy")
     require("ForceCommand /usr/bin/python3 -I /usr/lib/betterlinuxcnc" not in Path("/etc/ssh/sshd_config").read_text(), "Package activated SSH policy")
     for executable in (
@@ -685,6 +870,7 @@ def main():
     policies = json.loads(run("/usr/sbin/betterlinuxcnc-appliance", "plan").stdout)["policyFiles"]
     previous = {name: Path(name).read_bytes() if Path(name).is_file() else None for name in policies}
     run("dpkg", "--force-confold", "--install", str(package))
+    verify_sleep_policy()
     require(accounts_and_paths() == identities, "Repeated install changed account identities")
     require(password_digest() == password, "Repeated install changed maintenance credentials")
     for name, content in fixtures.items():
@@ -733,6 +919,7 @@ def main():
         )
     verify_installed_backup(version, policies)
     verify_pa_configuration()
+    verify_startup_configuration()
     ownership("/etc/betterlinuxcnc/cnc-admin-sudo", "root", "root", 0o440, directory=False)
     require("PASSWD: ALL" not in Path("/etc/betterlinuxcnc/cnc-admin-sudo").read_text(), "Package opened admin sudo")
     print("DEB metadata, Rust binaries, provisioning, data retention, PA configuration, SSH/sudo and private backup rotation passed")

@@ -82,7 +82,7 @@ with socket.socket(socket.AF_UNIX) as connection:
         assert request("status") is False
         upload("denied")
         password = secrets.token_urlsafe(32)
-        for op, value in (("enable", secrets.token_urlsafe(32)), ("disable", "")):
+        for op, value in (("desktop-status", ""), ("enable", secrets.token_urlsafe(32)), ("disable", "")):
             denied = subprocess.run(["runuser", "-u", "linuxcnc", "--", str(helper), "request", op],
                                     input=value, capture_output=True, text=True, timeout=30)
             assert denied.returncode != 0
@@ -112,6 +112,10 @@ def verify_sudo_access(helper, maintenance_password):
     admin_password = secrets.token_urlsafe(32)
 
     record = Path("/var/lib/betterlinuxcnc/cnc-admin-enrollment")
+    include = Path("/etc/sudoers.d/betterlinuxcnc-cnc-admin")
+    setup = Path("/etc/betterlinuxcnc/startup-configuration/launcher.json")
+    if include.exists() or include.is_symlink():
+        raise RuntimeError("Unexpected administrator policy on test runner")
 
     def setup_required():
         reply = run("runuser", "-u", "linuxcnc", "--", str(helper), "request", "admin-setup-required")
@@ -122,8 +126,11 @@ def verify_sudo_access(helper, maintenance_password):
             ["runuser", "-u", caller, "--", str(helper), "request", f"admin-sudo-{op}"],
             input=password, capture_output=True, text=True, timeout=30,
         )
-        assert (result.returncode == 0) == allowed
         assert all(secret not in result.stdout + result.stderr for secret in password.splitlines() if secret)
+        if (result.returncode == 0) != allowed:
+            raise AssertionError(f"{op} expected allowed={allowed}, include={include.exists()}, "
+                                 f"complete={record.read_text().strip() == 'complete'}, "
+                                 f"active={'PASSWD: ALL' in policy.read_text()}")
         return json.loads(result.stdout)["enabled"] if allowed else None
 
     def elevate(allowed):
@@ -142,9 +149,24 @@ def verify_sudo_access(helper, maintenance_password):
         credentials = f"{maintenance_password}\n{admin_password}"
         switch("enroll", credentials, allowed=False)
         switch("enable", admin_password, allowed=False)  # Host policy not activated yet.
-        with sudoers.open("ab") as stream:
-            stream.write(f"\n@include {policy}\n".encode())
+        # Debian's offline desktop has the standard include directory and
+        # no direct appliance policy. Only explicit authenticated setup may link it.
+        setup.parent.mkdir(mode=0o755)
+        setup.write_text('{"schema_version":1,"mode":"setup"}\n')
+        if not any(s.strip() in ("@includedir /etc/sudoers.d", "#includedir /etc/sudoers.d")
+                   for s in sudoers.read_text().splitlines()):
+            with sudoers.open("ab") as stream:
+                stream.write("\n@includedir /etc/sudoers.d\n")
+        offline_policy = sudoers.read_bytes()
+        audit = subprocess.run(["visudo", "-c"], capture_output=True, text=True, timeout=10)
+        if audit.returncode:
+            print("Runner pre-existing sudo file metadata warnings:", audit.stderr[:400])
         run("visudo", "-c", "-f", str(sudoers))
+        include.write_text("# Local policy\n")
+        include.chmod(0o440)
+        switch("enroll", credentials, allowed=False)
+        assert include.read_text() == "# Local policy\n"
+        include.unlink()
         assert switch("status") is False
         assert setup_required() is True
         switch("enroll", f"{secrets.token_urlsafe(32)}\n{admin_password}", allowed=False)
@@ -156,7 +178,13 @@ def verify_sudo_access(helper, maintenance_password):
         switch("enable", maintenance_password, allowed=False)
         switch("enable", admin_password, caller="nobody", allowed=False)
         elevate(False)
+        assert not include.exists()
         assert switch("enroll", credentials) is True
+        assert include.read_text() == f"@include {policy}\n"
+        assert include.stat().st_mode & 0o777 == 0o440
+        assert sudoers.read_bytes() == offline_policy
+        checked = run("visudo", "-c", "-f", str(sudoers))
+        assert f"{include}: parsed OK" in checked.stdout and f"{policy}: parsed OK" in checked.stdout
         assert setup_required() is False
         assert record.read_text() == "complete\n"
         elevate(True)
@@ -173,6 +201,12 @@ def verify_sudo_access(helper, maintenance_password):
         assert switch("enable", admin_password) is True
         assert switch("disable", admin_password) is False
         elevate(False)
+        # Also verify the direct include used after commissioning.
+        include.unlink()
+        setup.unlink()
+        with sudoers.open("ab") as stream:
+            stream.write(f"\n@include {policy}\n".encode())
+        run("visudo", "-c", "-f", str(sudoers))
         assert switch("status") is False
         # Upgrade an existing password-based installation without an enrollment record.
         record.unlink()
@@ -183,6 +217,7 @@ def verify_sudo_access(helper, maintenance_password):
         assert switch("disable", admin_password) is False
         print("Persistent admin sudo, independent PAM authentication and immediate revocation passed")
     finally:
+        include.unlink(missing_ok=True)
         sudoers.write_bytes(original)
 
 

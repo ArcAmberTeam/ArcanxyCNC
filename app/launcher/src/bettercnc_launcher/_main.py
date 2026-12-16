@@ -13,6 +13,24 @@ from ._config import load
 from ._configuration_lease import configuration_lease
 from ._supervisor import RecoveryBlocked, Runtime
 
+MACHINE = Path("/etc/betterlinuxcnc/launcher.json")
+SETUP = MACHINE.parent / "startup-configuration" / "launcher.json"
+STARTUP_SERVICE = "/usr/lib/betterlinuxcnc/manage-ini/betterlinuxcnc-startup-config"
+
+
+def _setup_status():
+    result = subprocess.run(
+        [STARTUP_SERVICE, "status"],
+        capture_output=True,
+        text=True,
+        check=True,
+        timeout=10,
+    )
+    status = json.loads(result.stdout)
+    if status.get("setup") is not True:
+        raise ValueError("离线启动配置无效")
+    return status
+
 
 def main(argv=None):
     install_exception_hooks("launcher")
@@ -27,12 +45,25 @@ def main(argv=None):
     args = parser.parse_args(argv)
     try:
         if args.kiosk_session:
-            return run_kiosk_session(args.config or Path("/etc/betterlinuxcnc/launcher.json"))
+            if args.config == SETUP:
+                _setup_status()
+                return run_kiosk_session(None)
+            return run_kiosk_session(args.config or MACHINE)
         if args.session_start:
             return start_session()
+        path = args.config or Path.cwd() / "launcher.json"
+        use_setup = path in (MACHINE, SETUP) or (args.config is None and not os.path.lexists(path))
+        if not args.ini and use_setup and not os.path.lexists(MACHINE) and SETUP.is_file():
+            status = _setup_status()
+            if args.check:
+                print(json.dumps(status, ensure_ascii=False, indent=2))
+                return 0
+            if os.getuid() == 0:
+                raise ValueError("离线配置界面需要普通操作账户")
+            os.execv("/usr/bin/betterlinuxcnc", ["betterlinuxcnc"])
         if args.config is not None and not args.config.expanduser().is_file():
             raise ValueError(f"启动配置不存在：{args.config}")
-        config_path = (args.config or Path.cwd() / "launcher.json").expanduser().resolve()
+        config_path = path.expanduser().resolve()
         with configuration_lease(config_path, args.ini):
             config = load(config_path, args.ini)
             if args.check:

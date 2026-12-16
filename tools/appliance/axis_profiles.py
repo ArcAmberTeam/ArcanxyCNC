@@ -65,6 +65,7 @@ def relative_file(name):
 
 
 HELPER = "/usr/lib/betterlinuxcnc/manage-ini/pa-config"
+STARTUP = Path("/usr/lib/betterlinuxcnc/manage-ini/betterlinuxcnc-startup-config")
 PROFILE_NAMES = {count: f"axis-{count}.ini" for count in AXES}
 PROFILE_HEADER = "; BetterLinuxCNC axis profile from "
 
@@ -88,6 +89,54 @@ def source_name(active, content):
 
 def preset_template(filename):
     return (Path(__file__).resolve().parent / "templates" / filename).read_bytes()
+
+
+def initialize_machine_launcher(selected=None):
+    """Bind the first launcher to an installed profile under the migration lock."""
+    target = CONFIG / "launcher.json"
+    if os.path.lexists(target) or os.path.lexists(CONFIG / ".migration"):
+        if selected is not None:
+            raise ValueError("Existing launcher or pending machine import is preserved")
+        return
+    machine = CONFIG / "machine"
+    ini = selected
+    if ini is None:
+        candidates = [
+            path for path in machine.iterdir() if path.suffix.lower() == ".ini"
+        ]
+        if len(candidates) != 1:
+            return
+        ini = candidates[0]
+    if ini.parent != machine or ini.suffix.lower() != ".ini":
+        raise ValueError("Launcher selection requires an installed machine INI")
+    try:
+        data = trusted_read(ini)
+        if len(data) > 65536:
+            raise ValueError("Machine INI exceeds 64 KiB")
+        if selected is None and data.startswith(PROFILE_HEADER.encode()):
+            return
+        text = data.decode()
+        config = parse_ini(text)
+        if config.get("DISPLAY", "DISPLAY", fallback="") != "betterlinuxcnc":
+            raise ValueError("Machine INI must use the BetterLinuxCNC display")
+        if not all(
+            config.get(section, key, fallback="").strip()
+            for section, key in (
+                ("KINS", "KINEMATICS"),
+                ("TRAJ", "COORDINATES"),
+                ("HAL", "HALFILE"),
+            )
+        ):
+            raise ValueError("Machine INI must include kinematics, coordinates and HAL")
+        for name in hal_files(text):
+            trusted_read(ini.parent / name)
+    except (OSError, ValueError, configparser.Error) as error:
+        if selected is not None:
+            raise
+        print(f"Skipping automatic launcher configuration for {ini}: {error}")
+        return
+    atomic_json(target, {"ini": str(ini)})
+    print(f"Created {target} from {ini}")
 
 
 class MissingProfileHal(ValueError):
@@ -531,6 +580,8 @@ def install_integration():
         "betterlinuxcnc-axis-profile@.service": Path("/usr/lib/systemd/system"),
         "betterlinuxcnc-axis-parameters.socket": Path("/usr/lib/systemd/system"),
         "betterlinuxcnc-axis-parameters@.service": Path("/usr/lib/systemd/system"),
+        "betterlinuxcnc-startup-config.socket": Path("/usr/lib/systemd/system"),
+        "betterlinuxcnc-startup-config@.service": Path("/usr/lib/systemd/system"),
         "00-betterlinuxcnc-axis-settings.rules": Path("/usr/share/polkit-1/rules.d"),
     }
     if not any((sources / name).exists() for name in destinations):
@@ -574,6 +625,19 @@ def run(operation, count=None, revision=None):
         raise ValueError("Profile maintenance requires the root service")
     store = AxisProfileStore()
     if operation == "status":
+        if not os.path.lexists(CONFIG / "launcher.json") and STARTUP.is_file():
+            result = subprocess.run(
+                [str(STARTUP), "status"],
+                env=ENV,
+                stdin=subprocess.DEVNULL,
+                check=False,
+                capture_output=True,
+                text=True,
+                timeout=10,
+            )
+            if result.returncode:
+                raise ValueError(result.stderr.strip() or "启动配置不可用")
+            return json.loads(result.stdout)
         result = store.status()
         try:
             result["operation"] = json.loads(trusted_read(PUBLIC / "status.json"))

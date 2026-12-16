@@ -7,7 +7,7 @@ use std::io::Read;
 use std::time::Duration;
 
 const API: &str = "https://api.github.com/repos/ArcAmberTeam";
-const APP: &str = "ArcanxyCNC";
+const APP: &str = "ArcnOS";
 const MAX_METADATA: u64 = 1024 * 1024;
 
 pub(crate) trait Fetch {
@@ -269,18 +269,18 @@ mod tests {
         let bytes = serde_json::to_vec(manifest).unwrap();
         let mut assets = vec![serde_json::json!({
             "name": "mesa-release.json", "size": bytes.len(),
-            "browser_download_url": format!("https://github.com/ArcAmberTeam/ArcanxyCNC/releases/download/{}/mesa-release.json", manifest.tag_name),
+            "browser_download_url": format!("https://github.com/ArcAmberTeam/ArcnOS/releases/download/{}/mesa-release.json", manifest.tag_name),
         })];
         for artifact in [&manifest.artifacts.source, &manifest.artifacts.integration] {
             assets.push(serde_json::json!({
                 "name": artifact.asset, "size": artifact.size_bytes,
-                "browser_download_url": format!("https://github.com/ArcAmberTeam/ArcanxyCNC/releases/download/{}/{}", manifest.tag_name, artifact.asset),
+                "browser_download_url": format!("https://github.com/ArcAmberTeam/ArcnOS/releases/download/{}/{}", manifest.tag_name, artifact.asset),
             }));
         }
         if let Some(name) = &manifest.firmware.asset {
             assets.push(serde_json::json!({
                 "name": name, "size": manifest.firmware.size,
-                "browser_download_url": format!("https://github.com/ArcAmberTeam/ArcanxyCNC/releases/download/{}/{name}", manifest.tag_name),
+                "browser_download_url": format!("https://github.com/ArcAmberTeam/ArcnOS/releases/download/{}/{name}", manifest.tag_name),
             }));
         }
         let release = serde_json::to_vec(&serde_json::json!({
@@ -292,7 +292,7 @@ mod tests {
             responses: BTreeMap::from([
                 (format!("{API}/{APP}/releases/tags/{}", manifest.tag_name), release.clone()),
                 (format!("{API}/{APP}/releases/latest"), release),
-                (format!("https://github.com/ArcAmberTeam/ArcanxyCNC/releases/download/{}/mesa-release.json", manifest.tag_name), bytes),
+                (format!("https://github.com/ArcAmberTeam/ArcnOS/releases/download/{}/mesa-release.json", manifest.tag_name), bytes),
                 (format!("{API}/{APP}/git/ref/tags/{}", manifest.tag_name), serde_json::to_vec(&serde_json::json!({"object":{"type":"commit", "sha":manifest.source_commit}})).unwrap()),
             ]),
         }
@@ -348,7 +348,7 @@ mod tests {
         };
         let mut fetch = fixture(&manifest);
         let url = format!(
-            "https://github.com/ArcAmberTeam/ArcanxyCNC/releases/download/{}/new.bit",
+            "https://github.com/ArcAmberTeam/ArcnOS/releases/download/{}/new.bit",
             manifest.tag_name
         );
         fetch.responses.insert(url.clone(), b"bit".to_vec());

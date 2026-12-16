@@ -25,9 +25,10 @@ const choices = computed(() => counts.map(count => {
   const profile = status.value?.profiles.find(item => item.axis_count === count)
   return {
     value: count, label: labels[count], detail: profile?.axes ?? '',
-    note: count === status.value?.configured_axis_count && selection.value !== count ? '已写入' : '',
+    note: status.value?.setup ? (count === status.value.selected_axis_count ? '已保存' : '') :
+      count === status.value?.configured_axis_count && selection.value !== count ? '已写入' : '',
     disabled: pending.value || submitting.value || fetching.value || saving.value || (!!props.bridge && !profile),
-    description: profile && !profile.available ? profile.reason || '当前机床不支持此方案' : '',
+    description: !status.value?.setup && profile && !profile.available ? profile.reason || '当前机床不支持此方案' : '',
   }
 }))
 const progress = computed(() => {
@@ -55,7 +56,8 @@ async function refresh() {
     if (!mounted) return
     status.value = result
     error.value = ''
-    if (pending.value) selection.value = result.operation!.axis_count
+    if (result.setup) selection.value = result.selected_axis_count ?? 3
+    else if (pending.value) selection.value = result.operation!.axis_count
     else if (selection.value === null || trackOperation || result.profiles.find(p => p.axis_count === selection.value)?.available)
       selection.value = result.configured_axis_count
     if (trackOperation && !pending.value) reload.value++
@@ -79,6 +81,7 @@ async function select(count: AxisCount) {
   const profile = status.value?.profiles.find(p => p.axis_count === count)
   if (!status.value || !profile) return
   selection.value = count
+  if (status.value.setup) { error.value = ''; return }
   if (!profile.available) { error.value = profile.reason; return }
   error.value = ''
   const current = status.value.selected_axis_count === undefined ? status.value.configured_axis_count : status.value.selected_axis_count
@@ -97,6 +100,9 @@ async function select(count: AxisCount) {
     if (mounted) error.value = problem instanceof Error ? problem.message : String(problem)
   } finally { submitting.value = false }
 }
+function saved(count: AxisCount) {
+  if (status.value?.setup) status.value.selected_axis_count = count
+}
 onMounted(() => { mounted = true; void refresh() })
 onUnmounted(() => { mounted = false; clearTimeout(poll) })
 </script>
@@ -112,8 +118,9 @@ onUnmounted(() => { mounted = false; clearTimeout(poll) })
       <p v-if="progress" role="status" class="text-sm" :class="{ 'text-destructive': status?.operation?.phase === 'error' }">{{ progress }}</p>
       <p v-if="error" role="alert" class="break-words text-sm text-destructive">{{ error }}</p>
     </div>
-    <AxisParameterForm v-if="selection && files" :key="selection + '-' + reload" :count="selection"
+    <p v-if="status?.setup" class="text-sm text-muted-foreground">离线配置 · 保存后生成 INI 和 HAL 文件。机床接线尚未确认，保存不会启动机床。</p>
+    <AxisParameterForm v-if="selection && files" :key="selection + '-' + reload" :count="selection" :setup="status?.setup"
       :bridge="files" :readings="status?.configured_axis_count === selection ? readings : null" :busy="pending || submitting || fetching || (!!bridge && !status)"
-      @saving="saving = $event" />
+      @saving="saving = $event" @saved="saved" />
   </section>
 </template>

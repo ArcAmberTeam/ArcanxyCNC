@@ -1,9 +1,16 @@
 import { contextBridge, ipcRenderer } from 'electron'
 import type { AdminSudoBridge, AxisProfileBridge, ControlBridge, ControlState, JogRequest, SystemBridge, TerminalBridge, TerminalEvent } from '../bridge.js' with { "resolution-mode": "import" }
 
+const desktopPreview = process.argv.includes('--desktop-preview')
+const stateListeners = new Set<(state: ControlState) => void>()
+ipcRenderer.on('control:state', (_event, id: number, state: ControlState) => {
+  try { stateListeners.forEach(listener => listener(state)) }
+  finally { ipcRenderer.send('control:state-consumed', id) }
+})
 const bridge: ControlBridge = {
   getState: () => ipcRenderer.invoke('control:state'),
   homeAll: confirmed => ipcRenderer.invoke('control:home-all', confirmed),
+  setPower: enabled => ipcRenderer.invoke('control:power', enabled),
   setFlood: enabled => ipcRenderer.invoke('control:flood', enabled),
   setSpindle: (direction, rpm) => ipcRenderer.invoke('control:spindle', direction, rpm),
   setFeedOverride: ratio => ipcRenderer.invoke('control:feed', ratio),
@@ -12,14 +19,14 @@ const bridge: ControlBridge = {
   chooseProgram: () => ipcRenderer.invoke('control:choose-program'),
   startCycle: file => ipcRenderer.invoke('control:cycle', file),
   emergencyStop: () => ipcRenderer.invoke('control:estop'),
+  resetEmergencyStop: confirmed => ipcRenderer.invoke('control:estop-reset', confirmed),
   heartbeat: () => ipcRenderer.send('control:heartbeat'),
   onState(callback: (state: ControlState) => void) {
-    const listener = (_event: Electron.IpcRendererEvent, state: ControlState) => callback(state)
-    ipcRenderer.on('control:state', listener)
-    return () => ipcRenderer.removeListener('control:state', listener)
+    stateListeners.add(callback)
+    return () => { stateListeners.delete(callback) }
   },
 }
-contextBridge.exposeInMainWorld('cncControl', bridge)
+if (!desktopPreview) contextBridge.exposeInMainWorld('cncControl', bridge)
 const systemBridge: SystemBridge = { getInfo: () => ipcRenderer.invoke('system:info') }
 contextBridge.exposeInMainWorld('cncSystem', systemBridge)
 const adminSudo: AdminSudoBridge = {
@@ -30,14 +37,14 @@ const adminSudo: AdminSudoBridge = {
   enroll: (maintenancePassword, password) => ipcRenderer.invoke('admin-sudo:enroll', maintenancePassword, password),
   setEnabled: (enabled, password) => ipcRenderer.invoke('admin-sudo:set', enabled, password),
 }
-contextBridge.exposeInMainWorld('cncAdminSudo', adminSudo)
+if (!desktopPreview) contextBridge.exposeInMainWorld('cncAdminSudo', adminSudo)
 const axisProfiles: AxisProfileBridge = {
   read: count => ipcRenderer.invoke('axis-profile:read', count),
   save: (count, revision, changes) => ipcRenderer.invoke('axis-profile:save', count, revision, changes),
   status: () => ipcRenderer.invoke('axis-profile:status'),
   request: count => ipcRenderer.invoke('axis-profile:request', count),
 }
-contextBridge.exposeInMainWorld('cncAxisProfiles', axisProfiles)
+if (!desktopPreview) contextBridge.exposeInMainWorld('cncAxisProfiles', axisProfiles)
 
 const terminal: TerminalBridge = {
   setEnabled: enabled => ipcRenderer.send('terminal:enabled', enabled),

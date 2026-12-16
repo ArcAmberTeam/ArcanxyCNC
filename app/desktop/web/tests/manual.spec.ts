@@ -1,15 +1,15 @@
 import { test, expect, type Page } from '@playwright/test'
 import type { AxisCount, AxisOperation, AxisProfileStatus } from '../bridge'
 
-async function connect(page: Page, axes = ['X', 'Y', 'Z', 'B', 'C'], overview = false) {
-  await page.addInitScript(enabledAxes => {
+async function connect(page: Page, axes = ['X', 'Y', 'Z', 'B', 'C'], overview = false, feedLimit = 600) {
+  await page.addInitScript(({ enabledAxes, feedLimit }) => {
     const calls: unknown[] = []
     const listeners = new Set<(state: unknown) => void>()
     let state = {
-      serviceConnected: true, connected: true, canJog: true, canEstop: true, jogging: false,
-      axes: Object.fromEntries(enabledAxes.map(axis => [axis, { maxFeed: 600, unit: 'ABC'.includes(axis) ? 'deg' : 'mm' }])),
+      serviceConnected: true, connected: true, canJog: true, jogMode: 'world', canSetPower: true, powered: true, canEstop: true, estop: false, jogging: false,
+      axes: Object.fromEntries(enabledAxes.map(axis => [axis, { maxFeed: feedLimit, unit: 'ABC'.includes(axis) ? 'deg' : 'mm' }])),
       activeAxes: enabledAxes.map(name => ({ name, unit: 'ABC'.includes(name) ? 'deg' : 'mm',
-        min: name === 'X' ? 0 : -10, max: name === 'X' ? null : 10, maxFeed: 600 })),
+        min: name === 'X' ? 0 : -10, max: name === 'X' ? null : 10, maxFeed: feedLimit })),
       readings: { spindleRpm: 784, spindleTarget: 800, spindleDirection: 0, spindleMin: 100, spindleMax: 3000,
         canForward: true, canReverse: true, canStopSpindle: true, flood: false, canSetFlood: true,
         feedRatio: 1, feedMax: 1.5, canSetFeed: true, workSystem: 'G54', rtcpModel: null, rtcpGeometry: {},
@@ -30,15 +30,41 @@ async function connect(page: Page, axes = ['X', 'Y', 'Z', 'B', 'C'], overview = 
         setSpindle: async (direction: number, rpm?: number) => { calls.push({ direction, rpm }) },
         setFlood: async (enabled: boolean) => { calls.push({ enabled }) },
         setFeedOverride: async (ratio: number) => { calls.push({ ratio }) },
+        setPower: async (enabled: boolean) => {
+          calls.push({ power: enabled })
+          state = { ...state, powered: enabled, canJog: enabled }
+          listeners.forEach(listener => listener(state))
+        },
         heartbeat: () => {},
         emergencyStop: async () => { calls.push('estop') },
       },
     })
-  }, axes)
+  }, { enabledAxes: axes, feedLimit })
   await page.goto('/')
   await page.getByRole('button', { name: '控制', exact: true }).click()
   if (!overview) await page.getByRole('button', { name: /^移动控制/ }).click()
 }
+
+for (const feedLimit of [30, 600, 900, 1200]) {
+  test(`linear jogging requests 900 mm/min within the ${feedLimit} mm/min machine limit`, async ({ page }) => {
+    await connect(page, ['X', 'Y', 'Z'], false, feedLimit)
+    await page.getByRole('button', { name: 'Z 轴正向' }).focus()
+    await page.keyboard.down('Space')
+    await page.keyboard.up('Space')
+    const calls = await page.evaluate(() => (window as unknown as { controlTestCalls: unknown[] }).controlTestCalls)
+    expect(calls.slice(-2)).toEqual([{ axis: 'Z', direction: 1, feedRate: Math.min(900, feedLimit) }, 'stop'])
+  })
+}
+
+test('manual power control uses explicit enable and disable without homing', async ({ page }) => {
+  await connect(page, ['X', 'Y', 'Z'])
+  await page.getByRole('button', { name: '关闭使能', exact: true }).click()
+  await expect(page.getByRole('button', { name: 'X 轴正向' })).toBeDisabled()
+  await page.getByRole('button', { name: '使能', exact: true }).click()
+  await expect(page.getByRole('button', { name: 'X 轴正向' })).toBeEnabled()
+  const calls = await page.evaluate(() => (window as unknown as { controlTestCalls: unknown[] }).controlTestCalls)
+  expect(calls.filter(value => typeof value === 'object' && value !== null)).toEqual([{ power: false }, { power: true }])
+})
 
 test('manual overview fits its cards to the frame and gives spare height to coordinates', async ({ page }) => {
   await page.setViewportSize({ width: 1152, height: 864 })
@@ -108,6 +134,38 @@ test('manual spindle and coolant controls use explicit operator input', async ({
   expect(await calls()).toContainEqual({ enabled: true })
 })
 
+test.describe('touch editing', () => {
+  test.use({ hasTouch: true })
+  test('the number pad edits the draft without sending a command or covering the stop button', async ({ page }) => {
+    await connect(page, ['X', 'Y', 'Z'], true)
+    const rpm = page.getByRole('spinbutton', { name: '目标 RPM' })
+    const pad = page.getByRole('group', { name: '数字键盘' })
+    const key = (name: string) => pad.getByRole('button', { name, exact: true })
+    await rpm.click()
+    await expect(pad).toHaveCount(0)
+    await rpm.tap()
+    await expect(pad).toBeInViewport({ ratio: 1 })
+    await expect(key('±')).toBeDisabled()
+    await expect(rpm).toHaveCSS('cursor', 'none')
+    const stop = page.getByRole('button', { name: '急停', exact: true })
+    expect((await stop.boundingBox())!.x + (await stop.boundingBox())!.width).toBeLessThan((await pad.boundingBox())!.x)
+    for (const digit of ['9', '0', '0', '.', '5']) await key(digit).tap()
+    await expect(rpm).toHaveValue('800')
+    await expect(pad.getByLabel('待输入数值')).toHaveText('900.5')
+    await page.screenshot({ path: test.info().outputPath('number-pad.png') })
+    await key('完成').tap()
+    await expect(rpm).toHaveValue('900.5')
+    await rpm.tap()
+    await key('清空').tap()
+    await key('取消输入').tap()
+    await expect(rpm).toHaveValue('900.5')
+    const calls = await page.evaluate(() => (window as unknown as { controlTestCalls: unknown[] }).controlTestCalls)
+    expect(calls.filter(item => typeof item === 'object')).toEqual([])
+    await page.mouse.move(25, 25)
+    await expect(rpm).not.toHaveCSS('cursor', 'none')
+  })
+})
+
 test('axis directions map to the requested controls and mouse release stops', async ({ page }) => {
   await connect(page)
   for (const [axis, direction, label] of [
@@ -121,8 +179,50 @@ test('axis directions map to the requested controls and mouse release stops', as
     await page.mouse.up()
     await expect(button).toHaveAttribute('aria-pressed', 'false')
     const calls = await page.evaluate(() => (window as unknown as { controlTestCalls: unknown[] }).controlTestCalls)
-    expect(calls).toContainEqual({ axis, direction, feedRate: 'BC'.includes(axis) ? 30 : 100 })
+    expect(calls).toContainEqual({ axis, direction, feedRate: 'BC'.includes(axis) ? 30 : 600 })
     expect(calls.at(-1)).toBe('stop')
+  }
+})
+
+test('XY controls place X vertically and Y horizontally with matching commands', async ({ page }) => {
+  await connect(page, ['X', 'Y', 'Z'])
+  const pad = page.getByRole('group', { name: 'XY 轴点动', exact: true })
+  for (const [position, axis, direction, label] of [
+    ['up', 'X', 1, 'X 轴正向'], ['down', 'X', -1, 'X 轴负向'],
+    ['left', 'Y', -1, 'Y 轴负向'], ['right', 'Y', 1, 'Y 轴正向'],
+  ] as const) {
+    const button = pad.locator(`.jog-${position}`)
+    await expect(button).toHaveAccessibleName(label)
+    await button.focus()
+    await page.keyboard.down('Space')
+    await page.keyboard.up('Space')
+    const calls = await page.evaluate(() => (window as unknown as { controlTestCalls: unknown[] }).controlTestCalls)
+    expect(calls.slice(-2)).toEqual([{ axis, direction, feedRate: 600 }, 'stop'])
+  }
+})
+
+test('long pointer and keyboard holds keep one jog active until release', async ({ page }) => {
+  await connect(page, ['X', 'Y', 'Z'])
+  const button = page.getByRole('button', { name: 'X 轴正向' })
+  const calls = () => page.evaluate(() => (window as unknown as { controlTestCalls: unknown[] }).controlTestCalls)
+  for (const input of ['pointer', 'keyboard']) {
+    const before = (await calls()).length
+    if (input === 'pointer') {
+      const box = await button.boundingBox()
+      await page.mouse.move(box!.x + box!.width / 2, box!.y + box!.height / 2)
+      await page.mouse.down()
+    } else {
+      await button.focus()
+      await page.keyboard.down('Space')
+      await page.keyboard.down('Space')
+    }
+    await page.waitForTimeout(1200)
+    await expect(button).toHaveAttribute('aria-pressed', 'true')
+    expect((await calls()).slice(before)).toEqual([{ axis: 'X', direction: 1, feedRate: 600 }])
+    if (input === 'pointer') await page.mouse.up()
+    else await page.keyboard.up('Space')
+    await expect(button).toHaveAttribute('aria-pressed', 'false')
+    expect((await calls()).slice(before)).toEqual([{ axis: 'X', direction: 1, feedRate: 600 }, 'stop'])
   }
 })
 
@@ -154,6 +254,46 @@ test('three-axis machines omit rotary controls and estop is wired', async ({ pag
   await page.getByRole('button', { name: '急停', exact: true }).click()
   const calls = await page.evaluate(() => (window as unknown as { controlTestCalls: unknown[] }).controlTestCalls)
   expect(calls).toContain('estop')
+})
+
+test('offline setup saves a profile without requesting machine activation', async ({ page }) => {
+  await page.addInitScript(() => {
+    const writes: unknown[] = []
+    Object.assign(window, { setupWrites: writes })
+    window.cncAxisProfiles = {
+      status: async () => ({
+        setup: true, selected_axis_count: 3, configured_axis_count: null, operation: null,
+        profiles: [
+          { axis_count: 3, axes: 'XYZ', available: false, reason: '' },
+          { axis_count: 4, axes: 'XYZC', available: false, reason: '' },
+          { axis_count: 5, axes: 'XYZBC', available: false, reason: '' },
+        ],
+      }),
+      read: async count => ({ revision: 'original', values: { axes: count === 3 ? 'XYZ' : 'XYZBC' } }),
+      save: async (count, revision, changes) => {
+        writes.push({ count, revision, changes })
+        return { revision: 'next', values: { axes: 'XYZBC', ...changes } }
+      },
+      request: async () => { throw new Error('Setup must never activate a machine') },
+    }
+  })
+  await connect(page, ['X', 'Y', 'Z'])
+  await page.getByRole('button', { name: '轴配置', exact: true }).click()
+  const picker = page.getByRole('button', { name: /^轴方案/ })
+  await expect(picker).toContainText('三轴')
+  await picker.click()
+  await page.getByRole('menuitemradio', { name: /五轴/ }).click()
+  await page.getByText('Mesa 网卡与电机通道').click()
+  await page.getByLabel('Mesa 型号').selectOption('7i92')
+  await page.getByLabel('步进通道数量').fill('5')
+  await page.getByLabel('X 最大速度').fill('180')
+  await page.getByText('X 轴传动与回零').click()
+  await page.getByLabel('X 驱动通道').fill('2')
+  await page.getByRole('button', { name: '保存参数' }).click()
+  await expect(page.getByText('启动配置已保存，已生成 INI 和 HAL 文件')).toBeVisible()
+  expect(await page.evaluate(() => (window as unknown as { setupWrites: unknown[] }).setupWrites)).toEqual([{
+    count: 5, revision: 'original', changes: { 'mesa.model': '7i92', 'mesa.stepgens': '5', 'X.maxFeed': '180', 'X.drive': '2' },
+  }])
 })
 
 test('axis configuration keeps written profiles separate from controller feedback', async ({ page }) => {

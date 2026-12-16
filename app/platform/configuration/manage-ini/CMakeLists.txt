@@ -9,17 +9,22 @@ find_program(CARGO_EXECUTABLE cargo REQUIRED)
 set(pa_target "${CMAKE_CURRENT_BINARY_DIR}/cargo")
 set(pa_binary "${pa_target}/release/pa")
 set(pa_helper "${pa_target}/release/pa-config")
+set(startup_config "${pa_target}/release/betterlinuxcnc-startup-config")
 file(GLOB_RECURSE pa_sources CONFIGURE_DEPENDS "${CMAKE_CURRENT_SOURCE_DIR}/src/*.rs")
-add_custom_command(OUTPUT "${pa_binary}" "${pa_helper}"
+add_custom_command(OUTPUT "${pa_binary}" "${pa_helper}" "${startup_config}"
     COMMAND "${CMAKE_COMMAND}" -E env "CARGO_TARGET_DIR=${pa_target}"
         "${CARGO_EXECUTABLE}" build --release --locked --bins
     WORKING_DIRECTORY "${CMAKE_CURRENT_SOURCE_DIR}"
     DEPENDS "${CMAKE_CURRENT_SOURCE_DIR}/../../../../tools/appliance/templates/axis-3.ini"
         "${CMAKE_CURRENT_SOURCE_DIR}/../../../../tools/appliance/templates/axis-4.ini"
         "${CMAKE_CURRENT_SOURCE_DIR}/../../../../tools/appliance/templates/axis-5.ini"
-        ${error_record_client_sources} ${pa_sources} Cargo.toml Cargo.lock rust-toolchain.toml
+        ${error_record_client_sources} ${pa_sources} src/terminal/json_editor/pa.nanorc
+        Cargo.toml Cargo.lock rust-toolchain.toml
     VERBATIM)
-add_custom_target(betterlinuxcnc-management-terminal ALL DEPENDS "${pa_binary}" "${pa_helper}")
+add_custom_target(betterlinuxcnc-management-terminal ALL DEPENDS "${pa_binary}" "${pa_helper}" "${startup_config}")
 install(PROGRAMS "${pa_binary}" DESTINATION ${CMAKE_INSTALL_BINDIR})
 
-install(PROGRAMS "${pa_helper}" DESTINATION "${CMAKE_INSTALL_LIBDIR}/betterlinuxcnc/manage-ini")
+install(PROGRAMS "${pa_helper}" "${startup_config}" DESTINATION "${CMAKE_INSTALL_LIBDIR}/betterlinuxcnc/manage-ini")
+install(DIRECTORY "${CMAKE_CURRENT_SOURCE_DIR}/../../../../startup-configuration/"
+    DESTINATION "${CMAKE_INSTALL_DATADIR}/betterlinuxcnc/startup-configuration"
+    FILES_MATCHING PATTERN "*.json")

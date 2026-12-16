@@ -1,0 +1,14 @@
+{
+  "3": {
+    "maxFeed": "300",
+    "acceleration": "50"
+  },
+  "4": {
+    "maxFeed": "300",
+    "acceleration": "50"
+  },
+  "5": {
+    "maxFeed": "300",
+    "acceleration": "50"
+  }
+}

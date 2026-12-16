@@ -8,6 +8,7 @@ import AdminSudoSettings from './AdminSudoSettings.vue'
 
 const props = defineProps<{ version: string; loadInfo: () => Promise<SystemInfo>; adminSudo?: AdminSudoBridge; terminalEnabled: boolean }>()
 const emit = defineEmits<{ 'update:terminalEnabled': [enabled: boolean] }>()
+const forceTouch = defineModel<boolean>('forceTouch', { required: true })
 const snapshot = ref<SystemInfo | null>(null)
 const loading = ref(false)
 let active = false
@@ -61,6 +62,15 @@ onUnmounted(() => { active = false; if (timer) clearTimeout(timer); document.rem
             <dd class="min-w-0 break-words text-right text-base font-medium text-card-foreground">{{ row.value }}</dd>
           </div>
         </dl>
+      </Card>
+      <Card as="section" aria-label="输入设备" class="mt-6">
+        <div class="flex items-center justify-between gap-4 py-1">
+          <div>
+            <h2 class="font-medium">触屏模式</h2>
+            <p id="touch-hint" class="mt-1 text-sm text-muted-foreground">默认自动识别触摸。若触屏被识别为鼠标，开启后始终隐藏指针并启用屏幕键盘。</p>
+          </div>
+          <Switch v-model="forceTouch" aria-label="触屏模式" aria-describedby="touch-hint" />
+        </div>
       </Card>
       <section aria-label="开发者选项" class="mt-6">
         <h2 class="mb-2 px-2 text-base font-semibold">开发者选项</h2>

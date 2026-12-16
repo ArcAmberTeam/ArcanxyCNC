@@ -1,15 +1,16 @@
 <script setup lang="ts">
-// Axis parameter form backed by the selected INI document.
+// Editing uses the same revision contract for setup and commissioned profiles.
 import { computed, ref, watch } from 'vue'
 import { Button } from '@/components/ui/button'
 import { Card } from '@/components/ui/card'
 import { profileLayouts, type AxisCount, type AxisParameterFiles, type MachineReadings } from '../../../bridge'
 import AxisConfigSelect from './AxisConfigSelect.vue'
 import AxisParameterInput from './AxisParameterInput.vue'
+import NumberInput from './NumberInput.vue'
 import { axisFields, estimatedTravel, geometryFields, measuredTravel, motionFields, rtcpModels } from './axis-parameter-fields'
 
-const props = defineProps<{ count: AxisCount; bridge: AxisParameterFiles; readings?: MachineReadings | null; busy?: boolean }>()
-const emit = defineEmits<{ saving: [value: boolean] }>()
+const props = defineProps<{ count: AxisCount; bridge: AxisParameterFiles; readings?: MachineReadings | null; busy?: boolean; setup?: boolean }>()
+const emit = defineEmits<{ saving: [value: boolean]; saved: [count: AxisCount] }>()
 const revision = ref('')
 const baseline = ref<Record<string, string>>({})
 const loading = ref(false)
@@ -48,12 +49,18 @@ const rows = computed(() => [...layout.value].map(name => {
   const rotary = 'ABC'.includes(name)
   return { name, unit: rotary ? '°' : 'mm', fields: axisFields(rotary) }
 }))
-const travelFields = computed(() => rows.value.some(row => (row.name + '.estimatedTravel') in baseline.value)
+const travelFields = computed(() => props.setup || rows.value.some(row => (row.name + '.estimatedTravel') in baseline.value)
   ? [estimatedTravel, measuredTravel] : [measuredTravel])
 const liveGeometry = computed(() => props.readings?.rtcpModel === model.value ? props.readings.rtcpGeometry : {})
 const geometry = computed(() => geometryFields(model.value).filter(field =>
   (model.value + '.' + field.key) in baseline.value || liveGeometry.value[field.key] != null))
 function value(key: string) { return values.value[key] ?? '' }
+const address = computed(() => value('mesa.address').split('.'))
+function editAddress(segment: number, event: Event) {
+  const parts = Array.from({ length: 4 }, (_, i) => address.value[i] ?? '')
+  parts[segment] = (event.target as HTMLInputElement).value
+  edit('mesa.address', parts.some(Boolean) ? parts.join('.') : '')
+}
 function edit(key: string, text: string) {
   values.value[key] = text
   message.value = ''
@@ -90,7 +97,8 @@ async function save(event: SubmitEvent) {
     baseline.value = doc.values
     values.value = { ...doc.values }
     revision.value = doc.revision
-    message.value = '轴参数已保存'
+    message.value = props.setup ? '启动配置已保存，已生成 INI 和 HAL 文件' : '轴参数已保存'
+    emit('saved', props.count)
   } catch (error) {
     problem.value = error instanceof Error ? error.message : String(error)
   } finally { writing.value = false; emit('saving', false) }
@@ -102,6 +110,34 @@ async function save(event: SubmitEvent) {
     <fieldset v-if="revision" class="grid min-w-0 gap-4" :disabled="busy || loading || writing || !bridge.save">
       <AxisConfigSelect v-if="count === 5" label="运动学模型" :model-value="model" :choices="modelChoices.filter(c => c.value === model).map(c => ({ ...c, disabled: true }))"
         @update:model-value="edit('model', $event)" />
+      <Card v-if="setup" class="min-w-0">
+        <details class="text-sm">
+          <summary class="cursor-pointer py-2 font-medium">Mesa 网卡与电机通道</summary>
+          <p class="mb-3 text-muted-foreground">各轴方案共用同一块 Mesa 卡。填写控制卡的地址，未接卡时可留空。</p>
+          <div class="grid grid-cols-2 gap-3">
+            <label class="grid gap-1">控制卡型号
+              <select class="parameter-select" aria-label="Mesa 型号" :value="value('mesa.model')"
+                @change="edit('mesa.model', ($event.target as HTMLSelectElement).value)">
+                <option value="">未配置</option><option value="7i92">Mesa 7i92</option>
+              </select>
+            </label>
+            <label class="grid gap-1">步进通道数量
+              <NumberInput class="parameter-select" aria-label="步进通道数量" min="1" max="6" step="1" :value="value('mesa.stepgens')"
+                @input="edit('mesa.stepgens', ($event.target as HTMLInputElement).value)" />
+            </label>
+            <div class="col-span-2 grid gap-1">
+              <span>Mesa IPv4 地址</span>
+              <div class="flex items-center gap-2">
+                <template v-for="n in 4" :key="n">
+                  <span v-if="n > 1">.</span>
+                  <NumberInput class="parameter-select w-20 text-center" :aria-label="'Mesa 地址第 ' + n + ' 段'" min="0" max="255" step="1"
+                    :value="address[n - 1] ?? ''" @input="editAddress(n - 1, $event)" />
+                </template>
+              </div>
+            </div>
+          </div>
+        </details>
+      </Card>
       <Card as="section" aria-labelledby="axis-parameters-caption" class="min-w-0">
         <div class="overflow-x-auto">
           <table class="w-full min-w-[32rem] table-fixed text-left text-sm">
@@ -134,7 +170,7 @@ async function save(event: SubmitEvent) {
             <div v-for="field in row.fields" :key="field.key" class="grid gap-1">
               <span>{{ field.label }}</span>
               <AxisParameterInput :field="field" :name="row.name + '.' + field.key" :label="row.name + ' ' + field.label"
-                :disabled="field.key === 'joint' || field.key === 'drive'" :value="value(row.name + '.' + field.key)" @change="edit(row.name + '.' + field.key, $event)" />
+                :disabled="field.key === 'joint' || (field.key === 'drive' && !setup)" :value="value(row.name + '.' + field.key)" @change="edit(row.name + '.' + field.key, $event)" />
             </div>
             <label class="grid gap-1">{{ row.unit === '°' ? '正转方向' : '运动方向' }}
               <select :aria-label="row.name + (row.unit === '°' ? ' 正转方向' : ' 运动方向')" :value="value(row.name + '.direction')" class="parameter-select"

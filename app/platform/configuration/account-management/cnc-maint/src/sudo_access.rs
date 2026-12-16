@@ -12,6 +12,8 @@ use std::process::Stdio;
 pub(super) mod enrollment;
 
 const POLICY: &str = "/etc/betterlinuxcnc/cnc-admin-sudo";
+const INCLUDE: &str = "/etc/sudoers.d/betterlinuxcnc-cnc-admin";
+const SETUP: &str = "/etc/betterlinuxcnc/startup-configuration/launcher.json";
 const SAVED_EXPIRY: &str = "/var/lib/betterlinuxcnc/cnc-admin-suspended-expiry";
 const CLOSED: &str = "# Managed cnc_admin sudo authorization; closed.\n";
 const OPEN: &str = "Defaults:cnc_admin timestamp_timeout=0\ncnc_admin ALL=(ALL:ALL) PASSWD: ALL\n";
@@ -126,16 +128,93 @@ pub(super) fn authenticate(account: &str, password: &str) -> Result<()> {
     Ok(())
 }
 
-fn active_policy() -> Result<bool> {
-    let enabled = policy_state()?.ok_or("Admin sudo policy is not installed")?;
+// A commissioned appliance includes POLICY directly. Offline Debian installs
+// only provide the standard include directory until the first authorized grant.
+fn policy_loaded() -> Result<bool> {
     let include = format!("@include {POLICY}");
-    if !fs::read_to_string("/etc/sudoers")?
-        .lines()
-        .any(|line| line.trim() == include)
-    {
+    let sudoers = fs::read_to_string("/etc/sudoers")?;
+    if sudoers.lines().any(|line| line.trim() == include) {
+        return Ok(true);
+    }
+    if !sudoers.lines().any(|line| {
+        matches!(
+            line.trim(),
+            "@includedir /etc/sudoers.d" | "#includedir /etc/sudoers.d"
+        )
+    }) {
         return Err("Appliance sudo policy is not active".into());
     }
+    match managed_file(INCLUDE)? {
+        Some(current) if current == format!("{include}\n") => Ok(true),
+        Some(_) => Err("Unrecognized administrator include".into()),
+        None if fs::symlink_metadata("/etc/betterlinuxcnc/launcher.json")
+            .is_err_and(|e| e.kind() == std::io::ErrorKind::NotFound)
+            && managed_file(SETUP)?.is_some() =>
+        {
+            Ok(false)
+        }
+        None => Err("Missing appliance sudo policy".into()),
+    }
+}
+
+fn active_policy() -> Result<bool> {
+    let enabled = policy_state()?.ok_or("Admin sudo policy is not installed")?;
+    if !policy_loaded()? && enabled {
+        return Err("Unloaded administrator policy requires review".into());
+    }
     Ok(enabled)
+}
+
+// Called only after password authentication, with the policy still closed and
+// the administrator lock held. Never replace a pre-existing site policy.
+fn prepare_grant() -> Result<()> {
+    if policy_loaded()? {
+        return Ok(());
+    }
+    if policy_state()? != Some(false) {
+        return Err("Expected a closed administrator policy".into());
+    }
+    let temporary = format!("{INCLUDE}.tmp-{}", std::process::id());
+    let mut file = OpenOptions::new()
+        .write(true)
+        .create_new(true)
+        .mode(0o440)
+        .open(&temporary)?;
+    let result = (|| -> Result<()> {
+        file.set_permissions(fs::Permissions::from_mode(0o440))?;
+        writeln!(file, "@include {POLICY}")?;
+        file.sync_all()?;
+        fixed("/usr/sbin/visudo", &["-c", "-f", &temporary])?;
+        fs::hard_link(&temporary, INCLUDE)?;
+        Ok(())
+    })();
+    fs::remove_file(&temporary)?;
+    result?;
+    if let Err(error) = validate_include() {
+        fs::remove_file(INCLUDE)?;
+        return Err(error);
+    }
+    File::open("/etc/sudoers.d")?.sync_all()?;
+    Ok(())
+}
+
+fn validate_include() -> Result<()> {
+    // Validate the effective include graph, including the closed target. A
+    // successful syntax check alone does not prove that sudo loaded our file.
+    let check = command("/usr/sbin/visudo")
+        .args(["-c", "-f", "/etc/sudoers"])
+        .output()?;
+    let summary = std::str::from_utf8(&check.stdout)?;
+    if !check.status.success()
+        || ![INCLUDE, POLICY].iter().all(|path| {
+            summary
+                .lines()
+                .any(|line| line.strip_suffix(": parsed OK") == Some(*path))
+        })
+    {
+        return Err("Administrator include validation failed".into());
+    }
+    Ok(())
 }
 
 pub(super) fn request(desired: Option<bool>, password: &str) -> Result<bool> {
@@ -156,6 +235,9 @@ pub(super) fn request(desired: Option<bool>, password: &str) -> Result<bool> {
         authenticate("cnc_admin", password)?;
         enrollment::finish()?;
         if desired != enabled {
+            if desired {
+                prepare_grant()?;
+            }
             replace_file(POLICY, if desired { OPEN } else { CLOSED }, 0o440)?;
         }
         return Ok(desired);

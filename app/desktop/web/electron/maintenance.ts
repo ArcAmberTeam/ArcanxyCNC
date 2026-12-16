@@ -56,7 +56,7 @@ export async function axisProfileStatus(): Promise<AxisProfileStatus> {
       current = Date.now() / 1000 - receipt.started_at < 45 ? receipt : { ...receipt, phase: 'unconfirmed' }
     }
   }
-  return { profiles, selected_axis_count: selected, configured_axis_count: result.configured_axis_count, operation: current }
+  return { profiles, setup: result.setup === true, selected_axis_count: selected, configured_axis_count: result.configured_axis_count, operation: current }
 }
 
 export async function requestAxisProfile(count: unknown): Promise<AxisOperation> {

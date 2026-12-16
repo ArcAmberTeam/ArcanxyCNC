@@ -17,7 +17,6 @@ export function useControllerConnection() {
   function stop() { bridge?.stopJog() }
   function heartbeat() {
     if (document.visibilityState === 'visible' && document.hasFocus()) bridge?.heartbeat()
-    else stop()
   }
   function hidden() { if (document.visibilityState !== 'visible') stop() }
   async function start(request: JogRequest) {
@@ -37,10 +36,13 @@ export function useControllerConnection() {
     await bridge.startCycle(state.value.programFile)
   }
   async function emergencyStop() {
-    if (!bridge) return
-    error.value = ''
-    try { await bridge.emergencyStop() }
-    catch (problem) { error.value = problem instanceof Error ? problem.message : String(problem) }
+    if (!bridge) throw new Error('控制服务未连接')
+    await bridge.emergencyStop()
+  }
+  async function resetEmergencyStop(confirmed: true) {
+    if (!bridge) throw new Error('控制服务未连接')
+    bridge.heartbeat()
+    await bridge.resetEmergencyStop(confirmed)
   }
   async function homeAll(confirmed: true) {
     if (!bridge || !state.value.canHomeAll || submittingHome.value) return
@@ -50,11 +52,12 @@ export function useControllerConnection() {
     catch (problem) { error.value = problem instanceof Error ? problem.message : String(problem) }
     finally { submittingHome.value = false }
   }
-  async function setMachineControl(setting: 'flood' | 'feed', value: boolean | number) {
+  async function setMachineControl(setting: 'flood' | 'feed' | 'power', value: boolean | number) {
     if (!bridge) return
     error.value = ''
     try {
       bridge.heartbeat()
+      if (setting === 'power' && typeof value === 'boolean') await bridge.setPower(value)
       if (setting === 'flood' && typeof value === 'boolean') await bridge.setFlood(value)
       if (setting === 'feed' && typeof value === 'number') await bridge.setFeedOverride(value)
     } catch (problem) { error.value = problem instanceof Error ? problem.message : String(problem) }
@@ -86,6 +89,6 @@ export function useControllerConnection() {
     window.removeEventListener('pagehide', stop)
     document.removeEventListener('visibilitychange', hidden)
   })
-  return { state: readonly(state), error: readonly(error), start, stop, chooseProgram, startCycle, emergencyStop,
+  return { state: readonly(state), error: readonly(error), start, stop, chooseProgram, startCycle, emergencyStop, resetEmergencyStop,
     setMachineControl, setSpindle, homeAll, submittingHome: readonly(submittingHome), axisProfiles: window.cncAxisProfiles }
 }
