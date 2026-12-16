@@ -126,8 +126,11 @@ def verify_sudo_access(helper, maintenance_password):
             ["runuser", "-u", caller, "--", str(helper), "request", f"admin-sudo-{op}"],
             input=password, capture_output=True, text=True, timeout=30,
         )
-        assert (result.returncode == 0) == allowed
         assert all(secret not in result.stdout + result.stderr for secret in password.splitlines() if secret)
+        if (result.returncode == 0) != allowed:
+            raise AssertionError(f"{op} expected allowed={allowed}, include={include.exists()}, "
+                                 f"complete={record.read_text().strip() == 'complete'}, "
+                                 f"active={'PASSWD: ALL' in policy.read_text()}")
         return json.loads(result.stdout)["enabled"] if allowed else None
 
     def elevate(allowed):
@@ -155,6 +158,9 @@ def verify_sudo_access(helper, maintenance_password):
             with sudoers.open("ab") as stream:
                 stream.write("\n@includedir /etc/sudoers.d\n")
         offline_policy = sudoers.read_bytes()
+        audit = subprocess.run(["visudo", "-c"], capture_output=True, text=True, timeout=10)
+        if audit.returncode:
+            print("Runner pre-existing sudo file metadata warnings:", audit.stderr[:400])
         run("visudo", "-c", "-f", str(sudoers))
         include.write_text("# Local policy\n")
         include.chmod(0o440)
@@ -177,7 +183,8 @@ def verify_sudo_access(helper, maintenance_password):
         assert include.read_text() == f"@include {policy}\n"
         assert include.stat().st_mode & 0o777 == 0o440
         assert sudoers.read_bytes() == offline_policy
-        run("visudo", "-c")
+        checked = run("visudo", "-c", "-f", str(sudoers))
+        assert f"{include}: parsed OK" in checked.stdout and f"{policy}: parsed OK" in checked.stdout
         assert setup_required() is False
         assert record.read_text() == "complete\n"
         elevate(True)
@@ -199,7 +206,7 @@ def verify_sudo_access(helper, maintenance_password):
         setup.unlink()
         with sudoers.open("ab") as stream:
             stream.write(f"\n@include {policy}\n".encode())
-        run("visudo", "-c")
+        run("visudo", "-c", "-f", str(sudoers))
         assert switch("status") is False
         # Upgrade an existing password-based installation without an enrollment record.
         record.unlink()

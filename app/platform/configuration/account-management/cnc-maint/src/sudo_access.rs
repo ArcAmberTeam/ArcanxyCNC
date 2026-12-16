@@ -190,11 +190,30 @@ fn prepare_grant() -> Result<()> {
     })();
     fs::remove_file(&temporary)?;
     result?;
-    if let Err(error) = fixed("/usr/sbin/visudo", &["-c"]) {
+    if let Err(error) = validate_include() {
         fs::remove_file(INCLUDE)?;
         return Err(error);
     }
     File::open("/etc/sudoers.d")?.sync_all()?;
+    Ok(())
+}
+
+fn validate_include() -> Result<()> {
+    // Validate the effective include graph, including the closed target. A
+    // successful syntax check alone does not prove that sudo loaded our file.
+    let check = command("/usr/sbin/visudo")
+        .args(["-c", "-f", "/etc/sudoers"])
+        .output()?;
+    let summary = std::str::from_utf8(&check.stdout)?;
+    if !check.status.success()
+        || ![INCLUDE, POLICY].iter().all(|path| {
+            summary
+                .lines()
+                .any(|line| line.strip_suffix(": parsed OK") == Some(*path))
+        })
+    {
+        return Err("Administrator include validation failed".into());
+    }
     Ok(())
 }
 
