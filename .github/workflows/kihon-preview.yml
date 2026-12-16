@@ -6,6 +6,10 @@ on:
 permissions:
   contents: read
 
+# Reusable workflows do not inherit the caller's Docker client environment.
+env:
+  DOCKER_CONFIG: /tmp/ci-docker-${{ github.run_id }}
+
 jobs:
   publish:
     name: Package offline Electron preview
