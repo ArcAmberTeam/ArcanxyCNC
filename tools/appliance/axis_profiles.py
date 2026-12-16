@@ -65,6 +65,7 @@ def relative_file(name):
 
 
 HELPER = "/usr/lib/betterlinuxcnc/manage-ini/pa-config"
+STARTUP = Path("/usr/lib/betterlinuxcnc/manage-ini/betterlinuxcnc-startup-config")
 PROFILE_NAMES = {count: f"axis-{count}.ini" for count in AXES}
 PROFILE_HEADER = "; BetterLinuxCNC axis profile from "
 
@@ -579,6 +580,8 @@ def install_integration():
         "betterlinuxcnc-axis-profile@.service": Path("/usr/lib/systemd/system"),
         "betterlinuxcnc-axis-parameters.socket": Path("/usr/lib/systemd/system"),
         "betterlinuxcnc-axis-parameters@.service": Path("/usr/lib/systemd/system"),
+        "betterlinuxcnc-startup-config.socket": Path("/usr/lib/systemd/system"),
+        "betterlinuxcnc-startup-config@.service": Path("/usr/lib/systemd/system"),
         "00-betterlinuxcnc-axis-settings.rules": Path("/usr/share/polkit-1/rules.d"),
     }
     if not any((sources / name).exists() for name in destinations):
@@ -622,6 +625,18 @@ def run(operation, count=None, revision=None):
         raise ValueError("Profile maintenance requires the root service")
     store = AxisProfileStore()
     if operation == "status":
+        if not os.path.lexists(CONFIG / "launcher.json") and STARTUP.is_file():
+            result = subprocess.run(
+                [str(STARTUP), "status"],
+                env=ENV,
+                stdin=subprocess.DEVNULL,
+                capture_output=True,
+                text=True,
+                timeout=10,
+            )
+            if result.returncode:
+                raise ValueError(result.stderr.strip() or "启动配置不可用")
+            return json.loads(result.stdout)
         result = store.status()
         try:
             result["operation"] = json.loads(trusted_read(PUBLIC / "status.json"))

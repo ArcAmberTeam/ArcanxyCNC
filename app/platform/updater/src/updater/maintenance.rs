@@ -119,7 +119,7 @@ pub(super) fn install_local() -> Result<()> {
     }
     let store = broker::root_store()?;
     let _lock = store.lock()?;
-    let (manager, socket, uid) = broker::machine_context()?;
+    let (manager, socket, uid) = broker::application_context()?;
     install::preflight(&socket, &manager, uid)?;
     let prepared = betterlinuxcnc_local_update::PreparedLocalPackage::receive(
         std::io::stdin(),

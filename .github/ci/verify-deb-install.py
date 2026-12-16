@@ -381,6 +381,66 @@ def verify_installed_homing(source, version):
     print("PASS installed HOMEMOD ELF, 20 public exports and fixed source/header provenance")
 
 
+def verify_startup_configuration():
+    """Use real peer credentials on a disposable Unix socket, without starting a service."""
+    helper = "/usr/lib/betterlinuxcnc/manage-ini/betterlinuxcnc-startup-config"
+    root = Path("/etc/betterlinuxcnc/startup-configuration")
+    launcher = root.parent / "launcher.json"
+    saved = launcher.read_bytes()
+    require(json.loads(saved) == {"ciFixture": True}, "Unexpected machine fixture")
+    client = """
+import socket, sys
+with socket.socket(socket.AF_UNIX) as connection:
+    connection.settimeout(20)
+    connection.connect(sys.argv[1])
+    connection.sendall(sys.argv[2].encode())
+    connection.shutdown(socket.SHUT_WR)
+    print(connection.makefile().read())
+"""
+
+    def request(payload):
+        with tempfile.TemporaryDirectory(dir="/run") as tmp, socket.socket(socket.AF_UNIX) as server:
+            address = str(Path(tmp) / "request.sock")
+            os.chmod(tmp, 0o711)
+            server.bind(address)
+            os.chown(address, pwd.getpwnam("linuxcnc").pw_uid, -1)
+            os.chmod(address, 0o600)
+            server.listen(1)
+            server.settimeout(10)
+            with subprocess.Popen(
+                ["runuser", "-u", "linuxcnc", "--", "python3", "-c", client, address, json.dumps(payload)],
+                stdout=subprocess.PIPE, text=True,
+            ) as peer:
+                connection, _ = server.accept()
+                with connection:
+                    subprocess.run([helper, "serve"], stdin=connection, stdout=connection, check=True, timeout=20)
+                output, _ = peer.communicate(timeout=20)
+                require(peer.returncode == 0, "Operator client failed")
+                return json.loads(output)
+
+    launcher.unlink()
+    try:
+        initial = request({"operation": "read", "count": 5})
+        require(initial["values"]["axes"] == "XYZBC", "Five-axis JSON defaults unavailable")
+        edit = {"operation": "save", "count": 5, "revision": initial["revision"], "changes": {
+            "X.maxFeed": "120", "X.scale": "320", "X.direction": "negative", "X.drive": "2",
+            "mesa.model": "7i92", "mesa.address": "192.0.2.7", "mesa.stepgens": "5",
+        }}
+        result = request(edit)
+        require("error" not in result, f"Setup write failed: {result}")
+        require("error" in request(edit), "Stale profile revision accepted")
+        run(helper, "init")
+        require(request({"operation": "read", "count": 5}) == result, "Reprovision reset local edits")
+        require(json.loads((root / "axes/X.json").read_text())["5"]["maxFeed"] == "120", "Axis save lost")
+        require(json.loads((root / "motors.json").read_text())["5"]["X"]["drive"] == "2", "Drive save lost")
+        require(json.loads((root / "mesa.json").read_text())["address"] == "192.0.2.7", "Mesa save lost")
+        require("MAX_VELOCITY = 2\n" in (root / "generated/axis-5.ini").read_text(), "INI not regenerated")
+        require("stepgen.02.position-scale -320" in (root / "generated/axis-5.hal").read_text(), "HAL not regenerated")
+        require(not launcher.exists(), "Setup activated a machine")
+    finally:
+        launcher.write_bytes(saved)
+
+
 def verify_pa_configuration():
     """Exercise the installed fixed helper through the actual maintenance sudo grant."""
     helper = "/usr/lib/betterlinuxcnc/manage-ini/pa-config"
@@ -645,6 +705,8 @@ def main():
     verify_sleep_policy()
     for name, directory in (
         ("betterlinuxcnc-axis-profile@.service", "/usr/lib/systemd/system"),
+        ("betterlinuxcnc-startup-config.socket", "/usr/lib/systemd/system"),
+        ("betterlinuxcnc-startup-config@.service", "/usr/lib/systemd/system"),
         ("00-betterlinuxcnc-axis-settings.rules", "/usr/share/polkit-1/rules.d"),
     ):
         installed = Path(directory) / name
@@ -658,6 +720,10 @@ def main():
     identities = accounts_and_paths()
     verify_maintenance_account()
     require(not Path("/etc/betterlinuxcnc/launcher.json").exists(), "Package imported a machine configuration")
+    setup = json.loads(run("runuser", "-u", "linuxcnc", "--", "betterlinuxcnc-launch", "--check",
+                           "--config", "/etc/betterlinuxcnc/launcher.json").stdout)
+    require(setup["setup"] and setup["selected_axis_count"] == 3, "Missing startup settings")
+    require(setup["configured_axis_count"] is None, "Offline settings incorrectly reported as commissioned")
     require(not Path("/etc/lightdm/lightdm.conf.d/90-betterlinuxcnc.conf").exists(), "Package activated display policy")
     require("ForceCommand /usr/bin/python3 -I /usr/lib/betterlinuxcnc" not in Path("/etc/ssh/sshd_config").read_text(), "Package activated SSH policy")
     for executable in (
@@ -761,6 +827,7 @@ def main():
         )
     verify_installed_backup(version, policies)
     verify_pa_configuration()
+    verify_startup_configuration()
     ownership("/etc/betterlinuxcnc/cnc-admin-sudo", "root", "root", 0o440, directory=False)
     require("PASSWD: ALL" not in Path("/etc/betterlinuxcnc/cnc-admin-sudo").read_text(), "Package opened admin sudo")
     print("DEB metadata, Rust binaries, provisioning, data retention, PA configuration, SSH/sudo and private backup rotation passed")

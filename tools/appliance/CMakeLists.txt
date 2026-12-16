@@ -23,6 +23,8 @@ if(BETTERCNC_BUILD_SYSTEM_SERVICES)
     install(FILES "${CMAKE_CURRENT_BINARY_DIR}/betterlinuxcnc-axis-profile@.service"
         packaging/betterlinuxcnc-axis-parameters.socket
         packaging/betterlinuxcnc-axis-parameters@.service
+        packaging/betterlinuxcnc-startup-config.socket
+        packaging/betterlinuxcnc-startup-config@.service
         packaging/00-betterlinuxcnc-axis-settings.rules
         DESTINATION "${CMAKE_INSTALL_LIBDIR}/betterlinuxcnc/appliance")
 endif()

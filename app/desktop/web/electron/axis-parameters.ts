@@ -8,7 +8,7 @@ export async function axisParameters(count: unknown, edit?: { revision: unknown;
   const input = JSON.stringify(request)
   if (Buffer.byteLength(input) > 16384) throw new Error('轴参数请求过大')
   return new Promise((resolve, reject) => {
-    const socket = createConnection({ path: '/run/betterlinuxcnc-axis-parameters.sock', allowHalfOpen: true })
+    const socket = createConnection({ path: '/run/betterlinuxcnc-startup-config.sock', allowHalfOpen: true })
     const chunks: Buffer[] = []
     let size = 0
     socket.setTimeout(360000, () => socket.destroy(new Error('轴配置服务超时，请刷新状态')))

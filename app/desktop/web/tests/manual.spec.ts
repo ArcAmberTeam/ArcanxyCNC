@@ -256,6 +256,46 @@ test('three-axis machines omit rotary controls and estop is wired', async ({ pag
   expect(calls).toContain('estop')
 })
 
+test('offline setup saves a profile without requesting machine activation', async ({ page }) => {
+  await page.addInitScript(() => {
+    const writes: unknown[] = []
+    Object.assign(window, { setupWrites: writes })
+    window.cncAxisProfiles = {
+      status: async () => ({
+        setup: true, selected_axis_count: 3, configured_axis_count: null, operation: null,
+        profiles: [
+          { axis_count: 3, axes: 'XYZ', available: false, reason: '' },
+          { axis_count: 4, axes: 'XYZC', available: false, reason: '' },
+          { axis_count: 5, axes: 'XYZBC', available: false, reason: '' },
+        ],
+      }),
+      read: async count => ({ revision: 'original', values: { axes: count === 3 ? 'XYZ' : 'XYZBC' } }),
+      save: async (count, revision, changes) => {
+        writes.push({ count, revision, changes })
+        return { revision: 'next', values: { axes: 'XYZBC', ...changes } }
+      },
+      request: async () => { throw new Error('Setup must never activate a machine') },
+    }
+  })
+  await connect(page, ['X', 'Y', 'Z'])
+  await page.getByRole('button', { name: '轴配置', exact: true }).click()
+  const picker = page.getByRole('button', { name: /^轴方案/ })
+  await expect(picker).toContainText('三轴')
+  await picker.click()
+  await page.getByRole('menuitemradio', { name: /五轴/ }).click()
+  await page.getByText('Mesa 网卡与电机通道').click()
+  await page.getByLabel('Mesa 型号').selectOption('7i92')
+  await page.getByLabel('步进通道数量').fill('5')
+  await page.getByLabel('X 最大速度').fill('180')
+  await page.getByText('X 轴传动与回零').click()
+  await page.getByLabel('X 驱动通道').fill('2')
+  await page.getByRole('button', { name: '保存参数' }).click()
+  await expect(page.getByText('启动配置已保存，已生成 INI 和 HAL 文件')).toBeVisible()
+  expect(await page.evaluate(() => (window as unknown as { setupWrites: unknown[] }).setupWrites)).toEqual([{
+    count: 5, revision: 'original', changes: { 'mesa.model': '7i92', 'mesa.stepgens': '5', 'X.maxFeed': '180', 'X.drive': '2' },
+  }])
+})
+
 test('axis configuration keeps written profiles separate from controller feedback', async ({ page }) => {
   await page.addInitScript(() => {
     const requests: AxisCount[] = []

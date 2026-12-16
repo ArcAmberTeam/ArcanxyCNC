@@ -1,0 +1,31 @@
+{
+  "schema_version": 1,
+  "mode": "setup",
+  "selected_axis_count": 3,
+  "profiles": {
+    "3": {
+      "axes": "XYZ",
+      "ini": "generated/axis-3.ini",
+      "hal": "generated/axis-3.hal"
+    },
+    "4": {
+      "axes": "XYZC",
+      "ini": "generated/axis-4.ini",
+      "hal": "generated/axis-4.hal"
+    },
+    "5": {
+      "axes": "XYZBC",
+      "ini": "generated/axis-5.ini",
+      "hal": "generated/axis-5.hal"
+    }
+  },
+  "axis_files": {
+    "X": "axes/X.json",
+    "Y": "axes/Y.json",
+    "Z": "axes/Z.json",
+    "C": "axes/C.json",
+    "B": "axes/B.json"
+  },
+  "motors": "motors.json",
+  "mesa": "mesa.json"
+}

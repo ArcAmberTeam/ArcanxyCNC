@@ -179,6 +179,8 @@ def main():
         print("Machine axis migration: " + _axis_upgrade.upgrade())
         if (axis_profiles.CONFIG / "launcher.json").is_file():
             axis_profiles.AxisProfileStore().seed()
+        elif axis_profiles.STARTUP.is_file():
+            _accounts.run(str(axis_profiles.STARTUP), "init")
         _policy.register_appliance_defaults()
         if Path("/run/systemd/system").is_dir():
             _accounts.run("/usr/bin/systemctl", "daemon-reload")
@@ -190,6 +192,7 @@ def main():
                     "enable",
                     "--now",
                     "betterlinuxcnc-axis-parameters.socket",
+                    "betterlinuxcnc-startup-config.socket",
                 )
         print("Provisioned dedicated accounts and system data directories")
     elif args.action == "migrate-machine":

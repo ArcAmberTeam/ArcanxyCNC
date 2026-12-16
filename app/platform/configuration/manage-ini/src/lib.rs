@@ -7,8 +7,20 @@ mod configuration;
 mod ini;
 mod pa;
 mod permissions;
+mod startup_config;
 mod targets;
 mod terminal;
+
+/// Serve the systemd socket or initialize an unconfigured installation.
+pub fn startup_service() -> u8 {
+    match startup_config::run() {
+        Ok(()) => 0,
+        Err(error) => {
+            eprintln!("Startup configuration: {error}");
+            1
+        }
+    }
+}
 
 pub fn run() -> u8 {
     match permissions::authorize() {

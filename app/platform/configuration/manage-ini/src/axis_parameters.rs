@@ -11,7 +11,7 @@ use std::{
 
 const LAUNCHER: &str = "/etc/betterlinuxcnc/launcher.json";
 pub(super) const HEADER: &str = "; BetterLinuxCNC axis profile from ";
-type Values = BTreeMap<String, String>;
+pub(super) type Values = BTreeMap<String, String>;
 
 #[derive(Deserialize)]
 #[serde(tag = "operation", rename_all = "snake_case", deny_unknown_fields)]
@@ -516,7 +516,7 @@ fn save_active(count: u8, change: &Edit) -> io::Result<()> {
     Ok(())
 }
 
-fn service() -> io::Result<serde_json::Value> {
+pub(super) fn operator_request() -> io::Result<Request> {
     #[cfg(target_os = "linux")]
     {
         use std::os::fd::AsFd;
@@ -546,7 +546,10 @@ fn service() -> io::Result<serde_json::Value> {
             return Err(io::Error::other("未授权的轴参数请求"));
         }
     }
-    let request: Request = serde_json::from_slice(&input(16384)?)?;
+    Ok(serde_json::from_slice(&input(16384)?)?)
+}
+
+pub(super) fn installed_profile(request: Request) -> io::Result<serde_json::Value> {
     let count = match &request {
         Request::Read { count } | Request::Save { count, .. } => *count,
     };
@@ -584,7 +587,9 @@ fn service() -> io::Result<serde_json::Value> {
 fn command(args: &[String]) -> io::Result<()> {
     match args {
         [op] if op == "axis-parameters" => {
-            let reply = service().unwrap_or_else(|e| serde_json::json!({"error":e.to_string()}));
+            let reply = operator_request()
+                .and_then(installed_profile)
+                .unwrap_or_else(|e| serde_json::json!({"error":e.to_string()}));
             serde_json::to_writer(io::stdout(), &reply)?;
         }
         [op, name] => {

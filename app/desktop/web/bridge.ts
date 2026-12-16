@@ -17,6 +17,7 @@ export interface AxisOperation {
   message: string
 }
 export interface AxisProfileStatus {
+  setup?: boolean
   profiles: AxisProfile[]
   selected_axis_count?: AxisCount | null
   configured_axis_count: AxisCount | null
