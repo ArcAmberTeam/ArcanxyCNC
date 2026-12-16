@@ -28,7 +28,7 @@ const choices = computed(() => counts.map(count => {
     note: status.value?.setup ? (count === status.value.selected_axis_count ? '已保存' : '') :
       count === status.value?.configured_axis_count && selection.value !== count ? '已写入' : '',
     disabled: pending.value || submitting.value || fetching.value || saving.value || (!!props.bridge && !profile),
-    description: profile && !profile.available ? profile.reason || '当前机床不支持此方案' : '',
+    description: !status.value?.setup && profile && !profile.available ? profile.reason || '当前机床不支持此方案' : '',
   }
 }))
 const progress = computed(() => {

@@ -630,6 +630,7 @@ def run(operation, count=None, revision=None):
                 [str(STARTUP), "status"],
                 env=ENV,
                 stdin=subprocess.DEVNULL,
+                check=False,
                 capture_output=True,
                 text=True,
                 timeout=10,

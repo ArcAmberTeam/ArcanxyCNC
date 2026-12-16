@@ -724,6 +724,9 @@ def main():
                            "--config", "/etc/betterlinuxcnc/launcher.json").stdout)
     require(setup["setup"] and setup["selected_axis_count"] == 3, "Missing startup settings")
     require(setup["configured_axis_count"] is None, "Offline settings incorrectly reported as commissioned")
+    for args in ([], ["--config", "/etc/betterlinuxcnc/startup-configuration/launcher.json"]):
+        result = run("runuser", "-u", "linuxcnc", "--", "betterlinuxcnc-launch", "--check", *args, cwd="/")
+        require(json.loads(result.stdout) == setup, "Startup configuration entry points disagree")
     require(not Path("/etc/lightdm/lightdm.conf.d/90-betterlinuxcnc.conf").exists(), "Package activated display policy")
     require("ForceCommand /usr/bin/python3 -I /usr/lib/betterlinuxcnc" not in Path("/etc/ssh/sshd_config").read_text(), "Package activated SSH policy")
     for executable in (

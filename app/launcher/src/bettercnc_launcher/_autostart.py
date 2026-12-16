@@ -141,7 +141,7 @@ def run_kiosk_session(config_path):
             _keep_display_visible()
         except (subprocess.SubprocessError, OSError, ValueError) as error:
             print(f"无法关闭显示器自动节能：{error}", flush=True)
-        if not config_path.is_file():
+        if config_path is None or not config_path.is_file():
             _run_setup_desktop(lambda: stopping)
             return 0
         try:
