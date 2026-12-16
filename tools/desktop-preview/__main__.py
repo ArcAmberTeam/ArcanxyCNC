@@ -16,7 +16,7 @@ import time
 import zipfile
 
 
-REPO = "ArcAmberTeam/ArcanxyCNC"
+REPO = "ArcAmberTeam/ArcnOS"
 API = f"https://api.github.com/repos/{REPO}"
 BASE = Path.home() / ".local/share/arcanxy-kihon"
 CURRENT = BASE / "current"

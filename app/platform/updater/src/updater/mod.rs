@@ -12,7 +12,7 @@ use std::{io::Write, path::Path};
 
 type Result<T> = std::result::Result<T, Box<dyn std::error::Error + Send + Sync>>;
 const PACKAGE: &str = "betterlinuxcnc";
-const REPOSITORY: &str = "ArcAmberTeam/ArcanxyCNC";
+const REPOSITORY: &str = "ArcAmberTeam/ArcnOS";
 
 #[derive(Parser)]
 #[command(

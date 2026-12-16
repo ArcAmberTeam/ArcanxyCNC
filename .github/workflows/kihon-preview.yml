@@ -13,7 +13,7 @@ env:
 jobs:
   publish:
     name: Package offline Electron preview
-    if: github.event_name == 'push' && github.ref == 'refs/heads/kihon' && github.repository == 'ArcAmberTeam/ArcanxyCNC'
+    if: github.event_name == 'push' && github.ref == 'refs/heads/kihon' && github.repository == 'ArcAmberTeam/ArcnOS'
     runs-on: ubuntu-24.04
     timeout-minutes: 15
     steps:

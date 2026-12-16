@@ -16,7 +16,7 @@ class ReleasePairingTests(unittest.TestCase):
         fixture = r"""
 const crypto = require('node:crypto');
 const sha = 'a'.repeat(40), version = '26.11.21.1', tag = 'v' + version;
-const repo = {owner: 'ArcAmberTeam', repo: 'ArcanxyCNC'};
+const repo = {owner: 'ArcAmberTeam', repo: 'ArcnOS'};
 const root = 'release-artifact';
 const mode = process.argv[1];
 const files = new Map();

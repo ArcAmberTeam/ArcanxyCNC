@@ -8,7 +8,7 @@ use std::process::{Command, Stdio};
 use std::time::{SystemTime, UNIX_EPOCH};
 type Result<T> = std::result::Result<T, Box<dyn std::error::Error>>;
 const ROOT: &str = "/var/lib/betterlinuxcnc/build";
-const REPOSITORY: &str = "https://github.com/ArcAmberTeam/ArcanxyCNC.git";
+const REPOSITORY: &str = "https://github.com/ArcAmberTeam/ArcnOS.git";
 const NODE_ARCHIVE: &str = "/usr/lib/betterlinuxcnc/package-build/node.tar.xz";
 const MAX_PACKAGE: u64 = 256 * 1024 * 1024;
 unsafe extern "C" {
