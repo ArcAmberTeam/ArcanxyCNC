@@ -190,7 +190,9 @@ fn bounded(mut input: impl Read) -> Result<String> {
 fn parse_request(request: &str) -> Result<(&str, &str)> {
     let (operation, password) = request.split_once('\n').ok_or("Invalid request")?;
     match operation {
-        "status" | "admin-sudo-status" | "admin-setup-required" if password.is_empty() => {
+        "status" | "desktop-status" | "admin-sudo-status" | "admin-setup-required"
+            if password.is_empty() =>
+        {
             Ok((operation, password))
         }
         "admin-sudo-enroll" if sudo_access::enrollment::credentials(password).is_ok() => {
@@ -223,7 +225,7 @@ fn maintenance(operation: &str, password: &str, operator_request: bool) -> Resul
     validate_account()?;
     let _guard = ledger()?;
     match operation {
-        "status" => {}
+        "status" | "desktop-status" => {}
         "enable" => {
             if operator_request && enabled()? {
                 sudo_access::authenticate("cnc-maint", password)?;
@@ -272,7 +274,7 @@ fn serve() -> Result<()> {
     let result = (|| {
         let text = bounded(&stream)?;
         let (op, password) = parse_request(&text)?;
-        if matches!(op, "enable" | "disable") {
+        if matches!(op, "desktop-status" | "enable" | "disable") {
             operator_screen::require(&caller)?;
         }
         apply(op, password).map(|state| socket_response(op, state))

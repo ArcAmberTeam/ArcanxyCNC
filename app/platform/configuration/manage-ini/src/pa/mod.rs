@@ -47,14 +47,15 @@ pub(crate) fn run() -> u8 {
         println!("^S 保存   ^D 直接退出（丢弃未保存修改）   ^Z 撤销   ^Y 重做");
         println!("Alt+A 标记   ^C 复制   ^V 粘贴   ^W 查找   ^G 帮助");
         println!("Ctrl+空格 / ^T 字段提示，输入关键词筛选，Enter 插入字段名，Tab 插入键值对");
-        if permissions::authorize().is_ok() {
-            commands::manage::print_help();
+        if !permissions::can_save_json() {
+            println!("当前账户可查看和编辑，写入系统配置请用 sudo pa manage");
         }
+        commands::manage::print_help();
         return 0;
     }
     let maintenance = permissions::authorize().is_ok();
     let interactive = io::stdin().is_terminal() && io::stdout().is_terminal();
-    if arguments[0] == commands::manage::NAME && permissions::can_edit_json() {
+    if arguments[0] == commands::manage::NAME {
         if arguments.len() == 1 && interactive {
             return match choose() {
                 Ok(Some(name)) => open_json(name),
@@ -78,7 +79,7 @@ pub(crate) fn run() -> u8 {
         }
     }
     if !maintenance {
-        eprintln!("pa: 仅限授权的 JSON 文件。机床 INI 需要 cnc-maint 账户。");
+        eprintln!("pa: 使用 pa manage 选择启动配置文件。正式机床 INI 需要 cnc-maint 账户。");
         return 77;
     }
     if arguments[0] != commands::manage::NAME {

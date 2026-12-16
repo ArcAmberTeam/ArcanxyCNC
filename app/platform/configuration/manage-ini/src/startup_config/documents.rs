@@ -43,6 +43,15 @@ pub(crate) enum Edit {
     },
 }
 
+// Published setup files are world-readable. Browsing them needs no access to
+// the privileged socket and never reads a commissioned machine profile.
+#[cfg(target_os = "linux")]
+pub(crate) fn browse(name: &str) -> io::Result<Document> {
+    let target = resolve(name).ok_or_else(|| io::Error::other("未知启动配置文件"))?;
+    require(!super::machine_present()?, "已有正式机床配置")?;
+    crate::configuration::load(&Path::new(super::ROOT).join(target))
+}
+
 pub(crate) fn exchange(request: Edit) -> io::Result<Document> {
     let bytes = serde_json::to_vec(&request)?;
     require(bytes.len() <= 16384, "配置请求超过 16 KiB")?;

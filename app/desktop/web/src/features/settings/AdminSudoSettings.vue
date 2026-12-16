@@ -62,9 +62,13 @@ function close() {
 
 async function refresh() {
   if (!props.bridge) return
-  ;[maintenance.value, enabled.value] = await Promise.all([
-    props.bridge.maintenanceStatus().catch(() => null), props.bridge.status().catch(() => null),
-  ])
+  if (!mode.value && !busy.value) error.value = ''
+  // Both requests use the same nonblocking account lock.
+  maintenance.value = await props.bridge.maintenanceStatus().catch(() => null)
+  enabled.value = maintenance.value ? await props.bridge.status().catch(() => null) : maintenance.value
+  if (maintenance.value === null || enabled.value === null) {
+    error.value = maintenance.value === null ? '请在本机已解锁的操作桌面检查运维账户服务' : '无法读取管理员状态，请检查本机账户服务'
+  }
 }
 onMounted(refresh)
 

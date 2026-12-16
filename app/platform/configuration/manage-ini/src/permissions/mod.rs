@@ -1,6 +1,6 @@
 //! Authorize the OS account, never environment variables or SSH command text.
 
-pub(crate) fn can_edit_json() -> bool {
+pub(crate) fn can_save_json() -> bool {
     // SAFETY: inspect process credentials only. Root delegates the editor to linuxcnc.
     let (real, effective) = unsafe { (libc::getuid(), libc::geteuid()) };
     cfg!(target_os = "linux")
@@ -17,7 +17,7 @@ pub(crate) fn authorize() -> Result<(), &'static str> {
         if uid != 0 && real == uid && effective == uid {
             Ok(())
         } else {
-            Err("Only the cnc-maint account may open PA")
+            Err("Commissioned profiles require the cnc-maint account")
         }
     }
     #[cfg(not(target_os = "linux"))]

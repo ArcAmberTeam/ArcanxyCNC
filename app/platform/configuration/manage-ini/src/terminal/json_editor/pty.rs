@@ -83,6 +83,7 @@ fn watch(path: &Path) -> io::Result<File> {
 fn redraw(
     size: &libc::winsize,
     menu: &Menu,
+    writable: bool,
     status: Option<&Result<(), String>>,
 ) -> io::Result<()> {
     let rows = usize::from(size.ws_row);
@@ -138,6 +139,16 @@ fn redraw(
             );
         }
     }
+    if !writable && !menu.active && status.is_none() {
+        line(
+            &mut output,
+            rows,
+            1,
+            width,
+            "\x1b[0;30;103m",
+            " PA · 临时编辑，写入系统请用 sudo pa manage",
+        );
+    }
     if let Some(result) = status.filter(|_| !menu.active) {
         match result {
             Ok(()) => line(
@@ -178,6 +189,7 @@ pub(super) fn edit(
     command: Command,
     path: &Path,
     mut menu: Menu,
+    writable: bool,
     mut save: impl FnMut() -> io::Result<()>,
 ) -> io::Result<()> {
     let mut watch = watch(
@@ -272,7 +284,12 @@ pub(super) fn edit(
                 let mut keys = Vec::new();
                 menu.timeout(&mut keys);
                 master.write_all(&keys)?;
-                redraw(&dimensions, &menu, status.as_ref().filter(|_| show_status))?;
+                redraw(
+                    &dimensions,
+                    &menu,
+                    writable,
+                    status.as_ref().filter(|_| show_status),
+                )?;
                 dirty = false;
             }
         }

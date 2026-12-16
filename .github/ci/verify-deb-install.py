@@ -399,6 +399,8 @@ def verify_pa_editor(helper):
             for user, command in (
                 (operator, ["/usr/bin/pa", "manage", "X.json"]),
                 (maintenance, ["/usr/bin/python3", "-I", "/usr/lib/betterlinuxcnc/appliance/maintenance.py"]),
+                (pwd.getpwnam("cnc_admin"), ["/usr/bin/pa", "manage", "X.json"]),
+                (pwd.getpwnam("nobody"), ["/usr/bin/pa", "manage", "axes/X.json"]),
             ):
                 master, slave = pty.openpty()
                 termios.tcsetwinsize(slave, (23, 90))
@@ -427,12 +429,16 @@ def verify_pa_editor(helper):
                     return output
 
                 try:
-                    first = expect("^S")
+                    first = expect("^S" if user in (maintenance, operator) else "sudo pa manage")
                     require(b"X.json" in first and b"maxFeed" in first, f"Nano did not open axis JSON: {first[-1600:]!r}")
                     os.write(master, b"\x14feed")
                     expect("mm/min")
                     os.write(master, b"\x14")
                     expect("^D")
+                    if user not in (maintenance, operator):
+                        os.write(master, b" \x04")
+                        require(child.wait(timeout=6) == 0, "Could not discard an unprivileged edit")
+                        continue
                     os.write(master, b"z\x13")
                     expect("Error")
                     os.write(master, b"\x1a \x13")

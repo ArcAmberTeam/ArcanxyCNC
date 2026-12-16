@@ -60,7 +60,11 @@ fn save(path: &Path, name: &str, installed: bool, doc: &mut Document) -> io::Res
 pub(crate) fn open(name: &str) -> io::Result<()> {
     let name = documents::resolve(name).ok_or_else(|| io::Error::other("未知配置"))?;
     // SAFETY: read the actual account, never an environment-supplied identity.
-    if unsafe { libc::getuid() } == 0 {
+    let (uid, effective) = unsafe { (libc::getuid(), libc::geteuid()) };
+    if uid != effective {
+        return Err(io::Error::other("PA 不接受身份不一致的进程"));
+    }
+    if uid == 0 {
         return Err(Command::new("/usr/sbin/runuser")
             .args(["-u", "linuxcnc", "--", "/usr/bin/pa", "manage", name])
             .current_dir("/")
@@ -70,11 +74,14 @@ pub(crate) fn open(name: &str) -> io::Result<()> {
             .exec());
     }
     let installed = startup_config::machine_present()?;
+    let writable = permissions::can_save_json();
     let mut doc = if installed {
         if name != "launcher.json" || permissions::authorize().is_err() {
             return Err(io::Error::other("正式机床使用专用维护账户和机床配置"));
         }
         configuration::read(name)?
+    } else if !writable {
+        documents::browse(name)?
     } else {
         documents::exchange(Edit::ReadJson {
             target: name.into(),
@@ -100,7 +107,10 @@ pub(crate) fn open(name: &str) -> io::Result<()> {
         .env("PATH", "/usr/bin:/bin")
         .args(["--restricted", "--rcfile=pa.nanorc", "--", filename]);
     let menu = menu::Menu::new(hints::fields(name, installed));
-    pty::edit(child, &path, menu, || {
+    pty::edit(child, &path, menu, writable, || {
+        if !writable {
+            return Err(io::Error::other("需授权，请用 sudo pa manage 打开"));
+        }
         save(&path, name, installed, &mut doc)
     })
 }
