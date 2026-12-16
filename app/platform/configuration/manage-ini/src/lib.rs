@@ -23,13 +23,7 @@ pub fn startup_service() -> u8 {
 }
 
 pub fn run() -> u8 {
-    match permissions::authorize() {
-        Ok(()) => pa::run(),
-        Err(message) => {
-            eprintln!("pa: {message}");
-            77
-        }
-    }
+    pa::run()
 }
 
 /// Open an isolated presentation preview without account or configuration access.

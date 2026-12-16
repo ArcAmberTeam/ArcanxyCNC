@@ -1,6 +1,8 @@
 //! Startup configuration for machines that have no commissioned controller profile.
 //! Existing machine installations keep their guarded profile and switch workflow.
 
+pub(super) mod documents;
+pub(crate) mod hints;
 mod render;
 mod store;
 
@@ -177,6 +179,11 @@ impl Settings {
             }
         };
         let rendered = self.render(count)?;
+        let revision = self.commit(root, &before)?;
+        Ok(json!({"revision":revision,"values":rendered.values}))
+    }
+
+    fn commit(&self, root: &Path, before: &str) -> io::Result<String> {
         let revision = self.revision()?;
         if before != revision {
             configuration::backup_stopped()?;
@@ -186,7 +193,7 @@ impl Settings {
             )?;
             self.publish(root, true)?;
         }
-        Ok(json!({"revision":revision,"values":rendered.values}))
+        Ok(revision)
     }
 }
 // END: StartupSettings
@@ -207,7 +214,7 @@ fn motor_field(field: &str) -> bool {
     matches!(field, "scale" | "direction" | "drive" | "ratio")
 }
 
-fn machine_present() -> io::Result<bool> {
+pub(super) fn machine_present() -> io::Result<bool> {
     match fs::symlink_metadata(MACHINE) {
         Ok(_) => Ok(true),
         Err(error) if error.kind() == io::ErrorKind::NotFound => Ok(false),
@@ -215,12 +222,30 @@ fn machine_present() -> io::Result<bool> {
     }
 }
 
+#[derive(Deserialize)]
+#[serde(untagged)]
+enum Message {
+    Axis(Request),
+    Json(documents::Edit),
+}
+
 fn serve() -> io::Result<Value> {
-    let request = axis_parameters::operator_request()?;
-    if machine_present()? {
-        return axis_parameters::installed_profile(request);
-    }
-    let write = matches!(request, Request::Save { .. });
+    let uid = axis_parameters::peer_uid()?;
+    let operator = uid != 0 && crate::permissions::account_uid(c"linuxcnc") == Ok(uid);
+    let maintenance = uid != 0 && crate::permissions::account_uid(c"cnc-maint") == Ok(uid);
+    require(operator || maintenance, "未授权的配置请求")?;
+    let message: Message = serde_json::from_slice(&axis_parameters::input(16384)?)?;
+    let write = match message {
+        Message::Axis(request) if machine_present()? => {
+            require(operator, "需要操作员账户")?;
+            return axis_parameters::installed_profile(request);
+        }
+        Message::Axis(ref request) => {
+            require(operator, "需要操作员账户")?;
+            matches!(request, Request::Save { .. })
+        }
+        Message::Json(ref edit) => matches!(edit, documents::Edit::SaveJson { .. }),
+    };
     let _lease = configuration::configuration_lock(write)?;
     let _update = if write {
         let lock = configuration::update_lock()?;
@@ -229,9 +254,16 @@ fn serve() -> io::Result<Value> {
     } else {
         None
     };
-    require(!machine_present()?, "机床配置已改变，请刷新")?;
+    require(
+        !machine_present()?,
+        "已有正式机床配置，无法修改离线启动文件",
+    )?;
     let root = Path::new(ROOT);
-    Settings::load(root)?.request(request, root)
+    let mut settings = Settings::load(root)?;
+    match message {
+        Message::Axis(request) => settings.request(request, root),
+        Message::Json(edit) => Ok(serde_json::to_value(settings.document(edit, root)?)?),
+    }
 }
 
 pub(super) fn run() -> io::Result<()> {

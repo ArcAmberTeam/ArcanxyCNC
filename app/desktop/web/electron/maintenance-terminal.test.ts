@@ -41,5 +41,6 @@ test('the desktop user gets an interactive Bash PTY in their home without any ap
   const [result] = await exited
   assert.deepEqual(result, { id, kind: 'exit', code: 0 })
   assert.ok(output.includes(`<${uid}|${username}|${homedir}|${homedir}|/bin/bash|xterm-256color>`))
+  assert.ok(output.includes(`@${username}:~$ `))
   assert.doesNotMatch(output, /Password:/i)
 })

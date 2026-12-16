@@ -22,6 +22,22 @@ let observer: ResizeObserver | undefined
 let unsubscribe: (() => void) | undefined
 let sessionId: string | undefined
 
+const arcnOS = [
+  '  ███                             █████    ██████',
+  ' ██ ██                           ██   ██  ██     ',
+  '██   ██ ██ ███   █████  ██ ███   ██   ██  ██     ',
+  '███████ ███  ██ ██   ██ ███  ██  ██   ██   █████ ',
+  '██   ██ ██      ██      ██   ██  ██   ██       ██',
+  '██   ██ ██      ██   ██ ██   ██  ██   ██       ██',
+  '██   ██ ██       █████  ██   ██   █████   ██████ ',
+]
+
+function welcome(cols: number, rows: number) {
+  const logo = rows >= 12 && cols >= 52 ? arcnOS.join('\r\n') : 'ArcnOS'
+  return '\x1b[1;97m' + logo + '\x1b[0m\r\n\r\n' +
+    '\x1b[1;97mpa help\x1b[0m  ·  查看配置命令和快捷键\r\n\r\n'
+}
+
 function showKeyboard(show: boolean) {
   keyboard.value = show && !!sessionId
   screen?.focus()
@@ -42,6 +58,7 @@ async function connect() {
   status.value = ''
   screen.reset()
   fit?.fit()
+  screen.write(welcome(screen.cols, screen.rows))
   const id = crypto.randomUUID()
   sessionId = id
   try {
@@ -68,6 +85,14 @@ onMounted(() => {
   fit = new FitAddon()
   terminal.loadAddon(fit)
   terminal.open(host.value)
+  terminal.attachCustomKeyEventHandler(event => {
+    if (terminal.buffer.active.type !== 'alternate' || !event.ctrlKey || event.shiftKey || event.altKey || event.metaKey) return true
+    const key = event.key.toLowerCase()
+    if (key.length !== 1 || !' sdzycvtk'.includes(key)) return true
+    event.preventDefault()
+    if (event.type === 'keydown') terminal.input(key === ' ' ? '\x00' : String.fromCharCode(key.charCodeAt(0) - 96))
+    return false
+  })
   if (terminal.textarea) terminal.textarea.inputMode = 'none'
   terminal.onData(text => {
     if (!sessionId) return

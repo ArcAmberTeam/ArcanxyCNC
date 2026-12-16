@@ -47,6 +47,8 @@ export class MaintenanceTerminal {
       HOME: homedir, USER: username, LOGNAME: username, SHELL: shell,
       PATH: '/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin',
       LANG: process.env.LANG || 'C.UTF-8',
+      // Apply the kiosk prompt after Bash has loaded the user's interactive setup.
+      PROMPT_COMMAND: "PS1='\\h@\\u:\\w\\$ '; unset PROMPT_COMMAND",
     }
     for (const key of ['DISPLAY', 'WAYLAND_DISPLAY', 'XAUTHORITY', 'XDG_RUNTIME_DIR',
       'XDG_SESSION_TYPE', 'XDG_CACHE_HOME', 'DBUS_SESSION_BUS_ADDRESS']) {

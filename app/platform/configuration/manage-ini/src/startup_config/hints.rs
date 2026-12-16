@@ -1,0 +1,118 @@
+//! Completion metadata follows the same axis/motor split as the settings writer.
+use super::motor_field;
+use crate::axis_parameters::FIELDS;
+
+#[derive(Clone, Copy)]
+pub(crate) struct Hint {
+    pub key: &'static str,
+    pub detail: &'static str,
+    value: &'static str,
+}
+
+impl Hint {
+    pub fn snippet(self) -> String {
+        format!("\"{}\": {}", self.key, self.value)
+    }
+}
+
+fn hint(key: &'static str, detail: &'static str, value: &'static str) -> Hint {
+    Hint { key, detail, value }
+}
+
+pub(crate) fn fields(name: &str, installed: bool) -> Vec<Hint> {
+    if installed {
+        return vec![
+            hint("ini", "机床 INI 路径", "\"\""),
+            hint("startup_timeout", "启动超时 · 秒", "60"),
+            hint("shutdown_timeout", "停机超时 · 秒", "30"),
+            hint("cam", "CAM 通信配置", "{}"),
+        ];
+    }
+    match name {
+        "launcher.json" => {
+            return vec![
+                hint("selected_axis_count", "轴方案 · 3 / 4 / 5", "3"),
+                hint("schema_version", "配置格式版本 · 1", "1"),
+                hint("mode", "离线配置模式", "\"setup\""),
+                hint("profiles", "轴方案与生成文件", "{}"),
+                hint("axis_files", "各轴 JSON 路径", "{}"),
+                hint("motors", "电机参数文件", "\"motors.json\""),
+                hint("mesa", "控制卡参数文件", "\"mesa.json\""),
+                hint("axes", "轴顺序 · XYZ / XYZC / XYZBC", "\"\""),
+                hint("ini", "该方案生成的 INI 路径", "\"\""),
+                hint("hal", "该方案生成的 HAL 路径", "\"\""),
+            ]
+        }
+        "mesa.json" => {
+            return vec![
+                hint("model", "控制卡型号 · 7i92 或 null", "null"),
+                hint("address", "控制卡 IPv4 地址或 null", "null"),
+                hint("stepgens", "步进通道数量 · 1 至 6 或 null", "null"),
+            ]
+        }
+        _ => {}
+    }
+    let motors = name == "motors.json";
+    let rotary = matches!(name, "axes/B.json" | "axes/C.json");
+    FIELDS
+        .iter()
+        .copied()
+        .chain(["drive"])
+        .filter_map(|key| {
+            if motor_field(key) != motors {
+                return None;
+            }
+            let detail = match key {
+                "min" if rotary => "软限位下限 · °",
+                "max" if rotary => "软限位上限 · °",
+                "min" => "软限位下限 · mm",
+                "max" => "软限位上限 · mm",
+                "maxFeed" if rotary => "最大速度 · °/min，大于零",
+                "maxFeed" => "最大速度 · mm/min，大于零",
+                "acceleration" if rotary => "最大加速度 · °/s²，大于零",
+                "acceleration" => "最大加速度 · mm/s²，大于零",
+                "homeSequence" => "回零顺序 · 整数",
+                "homeOffset" if rotary => "回零偏移 · °",
+                "homeOffset" => "回零偏移 · mm",
+                "estimatedTravel" if rotary => "暂定行程 · °",
+                "estimatedTravel" => "暂定行程 · mm",
+                "measuredTravel" if rotary => "实测行程 · °",
+                "measuredTravel" => "实测行程 · mm",
+                "angleMin" if rotary => "机械转角下限 · °",
+                "angleMax" if rotary => "机械转角上限 · °",
+                "mechanicalZero" if rotary => "机械零位 · °",
+                "drive" => "驱动通道 · 从 0 开始，同一方案不可重复",
+                "scale" => "脉冲当量 · 脉冲/mm 或脉冲/°",
+                "direction" => "方向 · positive / negative",
+                "ratio" => "旋转轴传动比 · 电机转/转台转",
+                _ => return None,
+            };
+            Some(hint(key, detail, "\"\""))
+        })
+        .collect()
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    #[test]
+    fn completion_matches_profile_fields_and_units() {
+        let linear = fields("axes/X.json", false);
+        let rotary = fields("axes/B.json", false);
+        let motor = fields("motors.json", false);
+        assert!(!linear.iter().any(|h| h.key == "angleMin"));
+        assert!(rotary.iter().any(|h| h.key == "angleMin"));
+        for (list, unit) in [(&linear, "mm/min"), (&rotary, "°/min")] {
+            assert!(list
+                .iter()
+                .any(|h| h.key == "maxFeed" && h.detail.contains(unit)));
+            assert!(list.iter().all(|h| !motor_field(h.key)));
+        }
+        for key in FIELDS.iter().copied().chain(["drive"]) {
+            assert!(rotary.iter().chain(&motor).any(|h| h.key == key));
+        }
+        for item in motor.iter().chain(&rotary).chain(&linear) {
+            serde_json::from_str::<serde_json::Value>(&format!("{{{}}}", item.snippet())).unwrap();
+        }
+    }
+}

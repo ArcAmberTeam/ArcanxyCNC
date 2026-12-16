@@ -7,15 +7,19 @@ import grp
 import hashlib
 import json
 import os
+import pty
 import pwd
 import re
 import secrets
+import select
 import socket
 import threading
 import stat
 import subprocess
 import sys
 import tempfile
+import termios
+import time
 import tomllib
 from pathlib import Path
 
@@ -381,6 +385,70 @@ def verify_installed_homing(source, version):
     print("PASS installed HOMEMOD ELF, 20 public exports and fixed source/header provenance")
 
 
+def verify_pa_editor(helper):
+    """Run installed nano through both public terminals and a disposable service socket."""
+    address = "/run/betterlinuxcnc-startup-config.sock"
+    operator = pwd.getpwnam("linuxcnc")
+    maintenance = pwd.getpwnam("cnc-maint")
+    with socket.socket(socket.AF_UNIX) as server:
+        server.bind(address)
+        os.chown(address, operator.pw_uid, maintenance.pw_gid)
+        os.chmod(address, 0o660)
+        server.listen(4)
+        try:
+            for user, command in (
+                (operator, ["/usr/bin/pa", "manage", "X.json"]),
+                (maintenance, ["/usr/bin/python3", "-I", "/usr/lib/betterlinuxcnc/appliance/maintenance.py"]),
+            ):
+                master, slave = pty.openpty()
+                termios.tcsetwinsize(slave, (23, 90))
+                child = subprocess.Popen(
+                    command, stdin=slave, stdout=slave, stderr=slave, cwd="/",
+                    user=user.pw_uid, group=user.pw_gid, extra_groups=[],
+                    env={"TERM": "xterm-256color", "LANG": "C.UTF-8", "SSH_ORIGINAL_COMMAND": "pa manage axes/X.json"},
+                )
+                os.close(slave)
+
+                def expect(text):
+                    output = b""
+                    deadline = time.monotonic() + 15
+                    while text.encode() not in output:
+                        ready, _, _ = select.select([server, master], [], [], 0.25)
+                        if server in ready:
+                            connection, _ = server.accept()
+                            with connection:
+                                subprocess.run([helper, "serve"], stdin=connection, stdout=connection, check=True, timeout=15)
+                        if master in ready:
+                            try:
+                                output += os.read(master, 65536)
+                            except OSError as error:
+                                raise RuntimeError(f"PA stopped before {text}: {output[-1500:]!r}") from error
+                        require(time.monotonic() < deadline, f"PA timeout waiting for {text}: {output[-1500:]!r}")
+                    return output
+
+                try:
+                    first = expect("^S")
+                    require(b"X.json" in first and b"maxFeed" in first, f"Nano did not open axis JSON: {first[-1600:]!r}")
+                    os.write(master, b"\x14feed")
+                    expect("mm/min")
+                    os.write(master, b"\x14")
+                    expect("^D")
+                    os.write(master, b"z\x13")
+                    expect("Error")
+                    os.write(master, b"\x1a \x13")
+                    expect("Saved")
+                    os.write(master, b"x\x04")
+                    require(child.wait(timeout=6) == 0, "Ctrl+D did not discard unsaved changes")
+                finally:
+                    os.close(master)
+                    if child.poll() is None:
+                        child.terminate()
+                        child.wait(timeout=5)
+        finally:
+            os.unlink(address)
+    print("PASS installed PA local and SSH editor, completion, rejected writes, undo, save and discard")
+
+
 def verify_startup_configuration():
     """Use real peer credentials on a disposable Unix socket, without starting a service."""
     helper = "/usr/lib/betterlinuxcnc/manage-ini/betterlinuxcnc-startup-config"
@@ -436,6 +504,21 @@ with socket.socket(socket.AF_UNIX) as connection:
         require(json.loads((root / "mesa.json").read_text())["address"] == "192.0.2.7", "Mesa save lost")
         require("MAX_VELOCITY = 2\n" in (root / "generated/axis-5.ini").read_text(), "INI not regenerated")
         require("stepgen.02.position-scale -320" in (root / "generated/axis-5.hal").read_text(), "HAL not regenerated")
+        for target in ("launcher.json", "mesa.json", "motors.json", "X.json", "Y.json", "Z.json", "B.json", "C.json"):
+            doc = request({"operation": "read_json", "target": target})
+            require(json.loads(doc["content"]) == json.loads((root / doc["label"]).read_text()), "PA read mismatch")
+        require("error" in request({"operation": "read_json", "target": "../mesa.json"}), "Arbitrary path accepted")
+        doc = request({"operation": "read_json", "target": "axes/X.json"})
+        values = json.loads(doc["content"])
+        save = {"operation": "save_json", "target": "axes/X.json", "revision": doc["revision"], "content": "{}"}
+        require("error" in request(save), "Incomplete JSON accepted")
+        values["5"]["maxFeed"] = "240"
+        save["content"] = json.dumps(values)
+        require(request(save)["revision"] != doc["revision"], "PA save did not change revision")
+        require("error" in request(save), "PA accepted a stale revision")
+        require("stepgen.02.maxvel 4\n" in (root / "generated/axis-5.hal").read_text(), "PA did not regenerate HAL")
+        verify_pa_editor(helper)
+        require(json.loads((root / "axes/X.json").read_text()) == values, "Editor discard lost saved values")
         require(not launcher.exists(), "Setup activated a machine")
     finally:
         launcher.write_bytes(saved)

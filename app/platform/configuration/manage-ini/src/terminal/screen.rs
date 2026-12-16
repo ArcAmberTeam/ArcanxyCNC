@@ -28,12 +28,12 @@ const GRAY: &str = "\x1b[30;47m";
 const SELECTED: &str = "\x1b[97;44m";
 const WHITE: &str = "\x1b[97;100m";
 
-struct Screen {
+pub(super) struct Screen {
     original: libc::termios,
 }
 
 impl Screen {
-    fn enter() -> io::Result<Self> {
+    pub(super) fn enter() -> io::Result<Self> {
         if !io::stdin().is_terminal() || !io::stdout().is_terminal() {
             return Err(io::Error::other(
                 "Open the preview in an interactive terminal",
@@ -81,7 +81,14 @@ fn dimensions() -> (usize, usize) {
     }
 }
 
-fn line(output: &mut String, row: usize, column: usize, width: usize, color: &str, text: &str) {
+pub(super) fn line(
+    output: &mut String,
+    row: usize,
+    column: usize,
+    width: usize,
+    color: &str,
+    text: &str,
+) {
     use std::fmt::Write;
     let mut used = 0;
     let clipped: String = text

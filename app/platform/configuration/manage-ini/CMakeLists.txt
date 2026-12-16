@@ -18,7 +18,8 @@ add_custom_command(OUTPUT "${pa_binary}" "${pa_helper}" "${startup_config}"
     DEPENDS "${CMAKE_CURRENT_SOURCE_DIR}/../../../../tools/appliance/templates/axis-3.ini"
         "${CMAKE_CURRENT_SOURCE_DIR}/../../../../tools/appliance/templates/axis-4.ini"
         "${CMAKE_CURRENT_SOURCE_DIR}/../../../../tools/appliance/templates/axis-5.ini"
-        ${error_record_client_sources} ${pa_sources} Cargo.toml Cargo.lock rust-toolchain.toml
+        ${error_record_client_sources} ${pa_sources} src/terminal/json_editor/pa.nanorc
+        Cargo.toml Cargo.lock rust-toolchain.toml
     VERBATIM)
 add_custom_target(betterlinuxcnc-management-terminal ALL DEPENDS "${pa_binary}" "${pa_helper}" "${startup_config}")
 install(PROGRAMS "${pa_binary}" DESTINATION ${CMAKE_INSTALL_BINDIR})

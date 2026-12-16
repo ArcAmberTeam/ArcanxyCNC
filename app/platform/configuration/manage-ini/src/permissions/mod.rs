@@ -1,5 +1,13 @@
 //! Authorize the OS account, never environment variables or SSH command text.
 
+pub(crate) fn can_edit_json() -> bool {
+    // SAFETY: inspect process credentials only. Root delegates the editor to linuxcnc.
+    let (real, effective) = unsafe { (libc::getuid(), libc::geteuid()) };
+    cfg!(target_os = "linux")
+        && real == effective
+        && (real == 0 || account_uid(c"linuxcnc") == Ok(real) || authorize().is_ok())
+}
+
 pub(crate) fn authorize() -> Result<(), &'static str> {
     #[cfg(target_os = "linux")]
     {

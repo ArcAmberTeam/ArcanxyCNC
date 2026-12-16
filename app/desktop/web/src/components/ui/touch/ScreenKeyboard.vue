@@ -14,6 +14,7 @@ const rows = computed(() => {
 })
 
 function press(key: string) {
+  if (control.value && key === ' ') key = '\x00'
   if (control.value && /^[a-z]$/i.test(key)) key = String.fromCharCode(key.toUpperCase().charCodeAt(0) - 64)
   control.value = shift.value = false
   emit('input', key)

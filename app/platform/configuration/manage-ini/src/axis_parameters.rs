@@ -107,7 +107,7 @@ fn number(raw: &str) -> io::Result<f64> {
         .ok_or_else(|| io::Error::other("参数需要有限数值"))
 }
 
-const FIELDS: &[&str] = &[
+pub(super) const FIELDS: &[&str] = &[
     "min",
     "max",
     "maxFeed",
@@ -516,7 +516,7 @@ fn save_active(count: u8, change: &Edit) -> io::Result<()> {
     Ok(())
 }
 
-pub(super) fn operator_request() -> io::Result<Request> {
+pub(super) fn peer_uid() -> io::Result<libc::uid_t> {
     #[cfg(target_os = "linux")]
     {
         use std::os::fd::AsFd;
@@ -538,13 +538,20 @@ pub(super) fn operator_request() -> io::Result<Request> {
         {
             return Err(io::Error::last_os_error());
         }
-        let uid = crate::permissions::account_uid(c"linuxcnc").map_err(io::Error::other)?;
-        if uid == 0
-            || len as usize != std::mem::size_of::<libc::ucred>()
-            || unsafe { cred.assume_init().uid } != uid
-        {
+        if len as usize != std::mem::size_of::<libc::ucred>() {
             return Err(io::Error::other("未授权的轴参数请求"));
         }
+        // SAFETY: SO_PEERCRED returned a full ucred above.
+        Ok(unsafe { cred.assume_init().uid })
+    }
+    #[cfg(not(target_os = "linux"))]
+    Err(io::Error::other("Linux peer credentials required"))
+}
+
+fn operator_request() -> io::Result<Request> {
+    let uid = peer_uid()?;
+    if uid == 0 || crate::permissions::account_uid(c"linuxcnc") != Ok(uid) {
+        return Err(io::Error::other("未授权的轴参数请求"));
     }
     Ok(serde_json::from_slice(&input(16384)?)?)
 }

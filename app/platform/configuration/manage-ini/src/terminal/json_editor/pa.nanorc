@@ -1,0 +1,26 @@
+set nohelp
+set linenumbers
+set tabsize 2
+set tabstospaces
+set autoindent
+set softwrap
+set indicator
+set stateflags
+set titlecolor bold,white,blue
+set keycolor bold,cyan
+set numbercolor cyan
+set selectedcolor black,cyan
+set promptcolor bold,white,blue
+set errorcolor bold,white,red
+bind ^S savefile main
+bind ^Z undo main
+bind ^Y redo main
+bind ^C copy main
+bind ^V paste main
+
+syntax pa-json "\.json$"
+color brightwhite "[][{}:,]"
+color brightmagenta "\<(true|false|null)\>"
+color brightyellow "-?[0-9]+(\.[0-9]+)?([eE][+-]?[0-9]+)?"
+color brightgreen ""([^"\\]|\\.)*""
+color brightcyan ""([^"\\]|\\.)*"[[:space:]]*:"
