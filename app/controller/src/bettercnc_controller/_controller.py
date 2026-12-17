@@ -216,11 +216,9 @@ class Controller:
         park = _orbit.verified_park(payload)
         reason = self._orbit_reason()
         self._require(not reason, reason)
-        self._require(
-            tuple(self._snapshot["actualPosition"][:3]) == park, "请重新核对 XYZ 机床坐标"
-        )
         steps = []
-        for move in _orbit.segments(park):
+        commanded = tuple(self._snapshot["commandedPosition"][:3])
+        for move in _orbit.segments(park, commanded):
             if not steps:
                 reason = move.check(self._snapshot, False)
                 self._require(not reason, reason)

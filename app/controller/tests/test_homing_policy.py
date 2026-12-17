@@ -829,7 +829,7 @@ class StagedHomingTests(unittest.TestCase):
 
     def test_orbit_requires_exact_park_and_no_program_or_motion_arguments(self):
         vendor, controller, payload = self.orbit_ready()
-        for patch in (
+        for change in (
             {"clearanceConfirmed": 1},
             {"path": "file.ngc"},
             {"velocity": 5},
@@ -837,7 +837,7 @@ class StagedHomingTests(unittest.TestCase):
             {"parkedXYZ": [1, 2, float("nan")]},
             {"parkedXYZ": [True, 2, -3]},
         ):
-            self.assertFalse(controller.dispatch("program.orbit-demo", {**payload, **patch}))
+            self.assertFalse(controller.dispatch("program.orbit-demo", {**payload, **change}))
         self.assertEqual(vendor.calls, [])
 
     def test_orbit_fails_closed_without_ready_machine(self):
@@ -878,7 +878,7 @@ class StagedHomingTests(unittest.TestCase):
             s = vendor.status
             vendor.confirm()
             if event == "drift":
-                s.actual_position[2] -= 0.1
+                s.actual_position[2] -= 0.001
             elif event == "target":
                 s.position[0] += 1
             elif event == "limit":

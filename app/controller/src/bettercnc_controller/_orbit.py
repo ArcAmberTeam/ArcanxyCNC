@@ -94,18 +94,19 @@ def reason(s, config, stat, module):
 @dataclass(frozen=True)
 class Segment:
     park: tuple
+    commanded_park: tuple
     start: tuple
     end: tuple
     index: int
 
     def check(self, s, moving):
         lo, hi = (self.start, self.end) if moving else (self.start, self.start)
-        for key in ("commandedPosition", "actualPosition"):
+        for key, locked in (
+            ("commandedPosition", self.commanded_park),
+            ("actualPosition", self.park),
+        ):
             pos = s[key]
-            if any(
-                not abs(value - saved) <= PARK_TOL
-                for value, saved in zip(pos[:3], self.park, strict=True)
-            ):
+            if tuple(pos[:3]) != locked:
                 return "XYZ 停放位置变化，已取消后续转位"
             for axis, a, b in zip((4, 5), lo, hi, strict=True):
                 if not min(a, b) - ANGLE_TOL <= pos[axis] <= max(a, b) + ANGLE_TOL:
@@ -124,11 +125,17 @@ class Segment:
         )
 
 
-def segments(park):
+def segments(park, commanded):
+    # Allow initial step quantization, then lock both independent readings exactly.
+    if any(
+        not math.isclose(a, b, abs_tol=PARK_TOL, rel_tol=0)
+        for a, b in zip(park, commanded, strict=True)
+    ):
+        raise ValueError("XYZ 指令位置与反馈位置不一致")
     bc = [0, 0]
     for goal in POSITIONS:
         for i in (1, 0):
             while bc[i] != goal[i]:
                 old = tuple(bc)
                 bc[i] += max(-MAX_INCREMENT, min(MAX_INCREMENT, goal[i] - bc[i]))
-                yield Segment(park, old, tuple(bc), 4 + i)
+                yield Segment(park, commanded, old, tuple(bc), 4 + i)
