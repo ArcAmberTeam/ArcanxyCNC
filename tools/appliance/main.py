@@ -45,6 +45,9 @@ def main():
         "plan", help="Show fixed paths and account policy without changing the host"
     )
     commands.add_parser(
+        "verify-homing", help="Check the installed LinuxCNC and homing module ABI"
+    )
+    commands.add_parser(
         "provision",
         help="Idempotently create dedicated accounts and system data directories",
     )
@@ -105,6 +108,9 @@ def main():
         "activate", help="Install fixed login policies; does not restart the display"
     )
     args = parser.parse_args()
+    if args.action == "verify-homing":
+        _homing.validate_installed()
+        return 0
     if args.action == "axis-profile":
         result = axis_profiles.run(
             args.operation, getattr(args, "axes", None), getattr(args, "revision", None)

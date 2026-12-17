@@ -82,6 +82,9 @@ class Configuration:
         section = "BETTERCNC_HOMING"
         self.manual_axes = self.get(section, "MANUAL_HOMING") or ""
         self.z_first = self.get(section, "CONFIGURATION_REVISION") == Z_FIRST_REVISION
+        self.commissioning_jog = self.get(section, "RUNTIME_MODE") == "JOG"
+        if self.commissioning_jog and not self._valid_jog_profile():
+            raise ValueError("低速点动配置未通过安全校验")
         self.dedicated_homing = (
             self.z_first
             or bool(self.manual_axes)
@@ -98,8 +101,39 @@ class Configuration:
             else 300
         )
 
+    def _valid_jog_profile(self):
+        section = "BETTERCNC_HOMING"
+        return (
+            self.z_first
+            and not self.no_force_homing
+            and self.get(section, "PROFILE") == "zhulong-v2"
+            and self.get("EMCMOT", "HOMEMOD") == "zhulong_homing"
+            and self.get("TRAJ", "COORDINATES") == "XYZBC"
+            and self.get("TRAJ", "LINEAR_UNITS") == "mm"
+            and self.get("TRAJ", "ANGULAR_UNITS") == "degree"
+            and self.joints == 5
+            and self.manual_axes == "BC"
+            and self.joint_map == {axis: [i] for i, axis in enumerate("XYZBC")}
+            and all(
+                self.get(section, key + "_VERIFIED") == "YES"
+                for key in ("SAFETY_CHAIN", "SWITCH_INPUTS", "DRIVE_WIRING_AND_SCALE")
+            )
+            and all(
+                self.get(section, key + "_VERIFIED") == "NO"
+                for key in ("MOTOR_MAPPING", "MOTOR_DIRECTIONS", "HOMING_SPEEDS")
+            )
+            and all(
+                0 < (self.joint_limits[i] or 0) <= 0.5
+                and self.number(f"JOINT_{i}", "STEP_SCALE")
+                and self.get(f"JOINT_{i}", "TYPE") == ("LINEAR" if i < 3 else "ANGULAR")
+                for i in range(5)
+            )
+        )
+
     def _homing_policy(self):
         """Validate the effective, package-prepared INI; never infer measured travel."""
+        if self.commissioning_jog:
+            return "低速点动调试中，逐轴核实通道、距离及方向后再验收回零"
         section = "BETTERCNC_HOMING"
         if (
             self.get(section, "PROFILE") != "zhulong-v2"

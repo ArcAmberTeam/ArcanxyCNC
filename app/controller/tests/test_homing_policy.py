@@ -549,6 +549,37 @@ def z_first_profile():
 # --------#
 # BEGIN: StagedHomingTests
 class StagedHomingTests(unittest.TestCase):
+    def test_jog_stage_only_permits_low_speed_joint_holds_without_homing(self):
+        vendor = z_first_profile()
+        vendor.status.homed = [0] * 5
+        for i in range(5):
+            vendor.ini_values[f"JOINT_{i}", "MAX_VELOCITY"] = "0.5"
+        for key, value in {
+            "RUNTIME_MODE": "JOG",
+            "SAFETY_CHAIN_VERIFIED": "YES",
+            "DRIVE_WIRING_AND_SCALE_VERIFIED": "YES",
+            "MOTOR_MAPPING_VERIFIED": "NO",
+            "MOTOR_DIRECTIONS_VERIFIED": "NO",
+            "HOMING_SPEEDS_VERIFIED": "NO",
+        }.items():
+            vendor.ini_values["BETTERCNC_HOMING", key] = value
+        controller = Controller(module=vendor)
+        caps = controller.poll()["capabilities"]
+        self.assertTrue(caps["jog.start"])
+        for action in ("machine.power-and-home", "machine.home-all", "program.run", "mdi.execute"):
+            self.assertFalse(caps[action])
+            self.assertFalse(controller.dispatch(action, {"clearanceConfirmed": True}))
+        jog = {"axis": "Z", "direction": 1, "velocity": 0.5, "joint": 2}
+        for change in ({"velocity": 1}, {"increment": 1}, {"mode": "world"}, {"joint": 0}):
+            self.assertFalse(controller.dispatch("jog.start", {**jog, **change}))
+        vendor.status.joint[0]["min_hard_limit"] = True
+        self.assertFalse(controller.dispatch("jog.start", jog))
+        vendor.status.joint[0]["min_hard_limit"] = False
+        self.assertTrue(controller.dispatch("jog.start", jog))
+        self.assertEqual(vendor.calls[-1][1][1:], (1, 2, 0.5))
+        controller.stop_jog()
+        self.assertEqual(vendor.calls[-1][1][0], vendor.JOG_STOP)
+
     def pending(self):
         vendor = z_first_profile()
         controller = Controller(module=vendor)

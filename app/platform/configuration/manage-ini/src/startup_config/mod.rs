@@ -6,6 +6,7 @@ mod estop;
 pub(crate) mod hints;
 mod homing;
 mod render;
+mod runtime;
 mod store;
 
 use crate::{
@@ -48,6 +49,8 @@ struct Profile {
 struct Launcher {
     schema_version: u8,
     mode: String,
+    #[serde(default)]
+    verification: runtime::Verification,
     selected_axis_count: u8,
     profiles: BTreeMap<u8, Profile>,
     axis_files: BTreeMap<String, String>,
@@ -87,7 +90,7 @@ impl Launcher {
     fn validate(&self) -> io::Result<()> {
         require(
             self.schema_version == 1
-                && self.mode == "setup"
+                && matches!(self.mode.as_str(), "setup" | "jog" | "ready")
                 && self.profiles.len() == LAYOUTS.len()
                 && self.profiles.contains_key(&self.selected_axis_count)
                 && self.motors == "motors.json"
@@ -135,6 +138,7 @@ impl Settings {
             })
             .collect();
         json!({"schema_version":1, "component":"axis-profile", "setup":true,
+            "runtime":self.launcher.mode,
             "selected_axis_count":self.launcher.selected_axis_count,
             "configured_axis_count":null, "profiles":profiles, "operation":null})
     }
@@ -201,6 +205,7 @@ impl Settings {
     fn commit(&self, root: &Path, before: &str) -> io::Result<String> {
         let revision = self.revision()?;
         if before != revision {
+            self.require_reviewed_settings(Self::load(root)?)?;
             configuration::backup_stopped()?;
             require(
                 !machine_present()? && Self::load(root)?.revision()? == before,
@@ -288,10 +293,9 @@ pub(super) fn run() -> io::Result<()> {
     if args[0] == "status" {
         let _lease = configuration::configuration_lock(false)?;
         require(!machine_present()?, "已有机床配置")?;
-        return Ok(serde_json::to_writer(
-            io::stdout(),
-            &Settings::load(root)?.status(),
-        )?);
+        let settings = Settings::load(root)?;
+        settings.verify_runtime(root)?;
+        return Ok(serde_json::to_writer(io::stdout(), &settings.status())?);
     }
     // SAFETY: these calls read process credentials only.
     require(

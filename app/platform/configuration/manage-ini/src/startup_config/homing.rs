@@ -74,7 +74,7 @@ impl LimitInputs {
 // END: LimitInputs
 //--------//
 
-fn number(text: &str, section: &str, key: &str) -> io::Result<f64> {
+pub(super) fn number(text: &str, section: &str, key: &str) -> io::Result<f64> {
     ini::get(text, section, key)
         .and_then(|value| value.parse::<f64>().ok())
         .filter(|value| value.is_finite())

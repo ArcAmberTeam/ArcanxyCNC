@@ -137,13 +137,39 @@ impl Settings {
             files.insert(profile.ini.clone(), output.ini);
             files.insert(profile.hal.clone(), output.hal);
         }
+        if self.launcher.mode != "setup" {
+            files.insert(
+                super::runtime::ENTRY.into(),
+                encode(&serde_json::json!({"ini":"axis-5.ini"}))?,
+            );
+        }
         Ok(files)
+    }
+
+    pub(super) fn verify_runtime(&self, root: &Path) -> io::Result<()> {
+        if self.launcher.mode == "setup" {
+            return require(
+                !root.join(super::runtime::ENTRY).try_exists()?,
+                "离线配置中存在运行入口",
+            );
+        }
+        let files = self.files()?;
+        check_tree(root, &files)?;
+        for (name, expected) in files {
+            if name.starts_with("generated/") {
+                require(
+                    configuration::load(&root.join(name))?.content == expected,
+                    "运行配置与 JSON 不一致，拒绝启动",
+                )?;
+            }
+        }
+        Ok(())
     }
 
     pub(super) fn publish(&self, root: &Path, replace: bool) -> io::Result<()> {
         let files = self.files()?;
         if replace {
-            check_tree(root, &files)?;
+            check_tree(root, &Self::load(root)?.files()?)?;
         }
         publish_files(root, files, replace)
     }
