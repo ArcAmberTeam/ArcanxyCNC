@@ -7,6 +7,9 @@ use std::io;
 #[derive(Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub(super) struct ZFirst {
+    // Planning metadata only. Never substitute a requested feed for the commissioning speed.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    xy_target_mm_s: Option<f64>,
     xy_search_mm_s: f64,
     z_search_mm_s: f64,
 }
@@ -140,6 +143,13 @@ impl Profile {
 
 impl ZFirst {
     fn render(&self, text: &mut String) -> io::Result<()> {
+        if let Some(target) = self.xy_target_mm_s {
+            require(
+                target.is_finite() && target > 0.0,
+                "XY 寻零目标速度必须大于零",
+            )?;
+            *text = ini::set(text, SECTION, "XY_SEARCH_TARGET_MM_S", &target.to_string())?;
+        }
         for (key, value) in [
             ("PROFILE", "zhulong-v2"),
             ("CONFIGURATION_REVISION", "zhulong-z-first-v1"),

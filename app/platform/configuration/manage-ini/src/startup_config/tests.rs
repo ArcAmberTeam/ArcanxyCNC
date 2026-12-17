@@ -143,6 +143,7 @@ fn z_first_plan_is_inhibited_and_keeps_both_limits_per_joint() {
     }
     let get = |section: &str, key: &str| crate::ini::get(&result.ini, section, key).unwrap();
     assert_eq!(get("BETTERCNC_HOMING", "MANUAL_HOMING"), "BC");
+    assert_eq!(get("BETTERCNC_HOMING", "XY_SEARCH_TARGET_MM_S"), "20");
     assert_eq!(get("BETTERCNC_HOMING", "HOMING_SPEEDS_VERIFIED"), "NO");
     for (i, seq, offset, search, latch, min, max) in [
         (0, "2", "-5", "-2", "-0.5", "0", "200"),
@@ -177,6 +178,37 @@ fn z_first_plan_is_inhibited_and_keeps_both_limits_per_joint() {
         assert!(result
             .hal
             .contains(&format!("joint.{j}.{side}-lim-sw-in joint.{j}.home-sw-in")));
+    }
+}
+
+#[test]
+fn requested_speed_is_optional_and_never_controls_motion() {
+    let mut s = with_mesa();
+    let mut plan = json!({"xy_search_mm_s":2, "z_search_mm_s":1});
+    for target in [None, Some(20), Some(30)] {
+        if let Some(speed) = target {
+            plan["xy_target_mm_s"] = json!(speed);
+        }
+        s.launcher.profiles.get_mut(&5).unwrap().zhulong_z_first =
+            Some(serde_json::from_value(plan.clone()).unwrap());
+        let output = s.render(5).unwrap();
+        assert_eq!(
+            output.ini.contains("XY_SEARCH_TARGET_MM_S"),
+            target.is_some()
+        );
+        assert_eq!(
+            crate::ini::get(&output.ini, "JOINT_0", "HOME_SEARCH_VEL"),
+            Some("-2")
+        );
+        assert!(output.hal.contains("motion.homing-inhibit true"));
+    }
+    for invalid in [
+        json!({"xy_target_mm_s":0, "xy_search_mm_s":2, "z_search_mm_s":1}),
+        json!({"xy_target_mm_s":20, "xy_search_mm_s":20, "z_search_mm_s":1}),
+    ] {
+        s.launcher.profiles.get_mut(&5).unwrap().zhulong_z_first =
+            Some(serde_json::from_value(invalid).unwrap());
+        assert!(s.render(5).is_err());
     }
 }
 

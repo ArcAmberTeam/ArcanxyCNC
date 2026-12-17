@@ -47,8 +47,19 @@ pub(crate) fn fields(name: &str, installed: bool) -> Vec<Hint> {
                 hint(
                     "zhulong_z_first",
                     "烛龙 V2 · Z 正向完成后 XY 负向同时回零",
-                    r#"{"xy_search_mm_s": 2, "z_search_mm_s": 1}"#,
+                    r#"{"xy_target_mm_s": 20, "xy_search_mm_s": 2, "z_search_mm_s": 1}"#,
                 ),
+                hint(
+                    "xy_target_mm_s",
+                    "XY 首次寻零目标 · mm/s，仅记录，不控制运动",
+                    "20",
+                ),
+                hint(
+                    "xy_search_mm_s",
+                    "XY 首次寻零调试速度 · mm/s，需满足制动余量",
+                    "2",
+                ),
+                hint("z_search_mm_s", "Z 向上寻零调试速度 · mm/s", "1"),
                 hint("axes", "轴顺序 · XYZ / XYZC / XYZBC", "\"\""),
                 hint("ini", "该方案生成的 INI 路径", "\"\""),
                 hint("hal", "该方案生成的 HAL 路径", "\"\""),

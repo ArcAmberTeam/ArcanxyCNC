@@ -22,6 +22,7 @@
         "C"
       ],
       "zhulong_z_first": {
+        "xy_target_mm_s": 20,
         "xy_search_mm_s": 2,
         "z_search_mm_s": 1
       }
