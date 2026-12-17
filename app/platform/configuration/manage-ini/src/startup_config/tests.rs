@@ -144,6 +144,8 @@ fn z_first_plan_is_inhibited_and_keeps_both_limits_per_joint() {
     let get = |section: &str, key: &str| crate::ini::get(&result.ini, section, key).unwrap();
     assert_eq!(get("BETTERCNC_HOMING", "MANUAL_HOMING"), "BC");
     assert_eq!(get("BETTERCNC_HOMING", "XY_SEARCH_TARGET_MM_S"), "20");
+    assert_eq!(get("BETTERCNC_HOMING", "Z_SEARCH_TARGET_MM_S"), "5");
+    assert_eq!(get("BETTERCNC_HOMING", "LATCH_TARGET_MM_S"), "3");
     assert_eq!(get("BETTERCNC_HOMING", "HOMING_SPEEDS_VERIFIED"), "NO");
     for (i, seq, offset, search, latch, min, max) in [
         (0, "2", "-5", "-2", "-0.5", "0", "200"),
@@ -204,6 +206,8 @@ fn requested_speed_is_optional_and_never_controls_motion() {
     }
     for invalid in [
         json!({"xy_target_mm_s":0, "xy_search_mm_s":2, "z_search_mm_s":1}),
+        json!({"z_target_mm_s":-1, "xy_search_mm_s":2, "z_search_mm_s":1}),
+        json!({"latch_target_mm_s":0, "xy_search_mm_s":2, "z_search_mm_s":1}),
         json!({"xy_target_mm_s":20, "xy_search_mm_s":20, "z_search_mm_s":1}),
     ] {
         s.launcher.profiles.get_mut(&5).unwrap().zhulong_z_first =

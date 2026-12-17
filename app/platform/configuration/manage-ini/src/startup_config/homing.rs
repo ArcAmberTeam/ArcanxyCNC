@@ -10,6 +10,10 @@ pub(super) struct ZFirst {
     // Planning metadata only. Never substitute a requested feed for the commissioning speed.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     xy_target_mm_s: Option<f64>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    z_target_mm_s: Option<f64>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    latch_target_mm_s: Option<f64>,
     xy_search_mm_s: f64,
     z_search_mm_s: f64,
 }
@@ -143,12 +147,15 @@ impl Profile {
 
 impl ZFirst {
     fn render(&self, text: &mut String) -> io::Result<()> {
-        if let Some(target) = self.xy_target_mm_s {
-            require(
-                target.is_finite() && target > 0.0,
-                "XY 寻零目标速度必须大于零",
-            )?;
-            *text = ini::set(text, SECTION, "XY_SEARCH_TARGET_MM_S", &target.to_string())?;
+        for (key, proposed) in [
+            ("XY_SEARCH_TARGET_MM_S", self.xy_target_mm_s),
+            ("Z_SEARCH_TARGET_MM_S", self.z_target_mm_s),
+            ("LATCH_TARGET_MM_S", self.latch_target_mm_s),
+        ] {
+            if let Some(speed) = proposed {
+                require(speed.is_finite() && speed > 0.0, "寻零目标速度必须大于零")?;
+                *text = ini::set(text, SECTION, key, &speed.to_string())?;
+            }
         }
         for (key, value) in [
             ("PROFILE", "zhulong-v2"),

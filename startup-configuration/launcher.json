@@ -23,6 +23,8 @@
       ],
       "zhulong_z_first": {
         "xy_target_mm_s": 20,
+        "z_target_mm_s": 5,
+        "latch_target_mm_s": 3,
         "xy_search_mm_s": 2,
         "z_search_mm_s": 1
       }

@@ -47,12 +47,22 @@ pub(crate) fn fields(name: &str, installed: bool) -> Vec<Hint> {
                 hint(
                     "zhulong_z_first",
                     "烛龙 V2 · Z 正向完成后 XY 负向同时回零",
-                    r#"{"xy_target_mm_s": 20, "xy_search_mm_s": 2, "z_search_mm_s": 1}"#,
+                    r#"{"xy_target_mm_s": 20, "z_target_mm_s": 5, "latch_target_mm_s": 3, "xy_search_mm_s": 2, "z_search_mm_s": 1}"#,
                 ),
                 hint(
                     "xy_target_mm_s",
                     "XY 首次寻零目标 · mm/s，仅记录，不控制运动",
                     "20",
+                ),
+                hint(
+                    "z_target_mm_s",
+                    "Z 首次向上寻零目标 · mm/s，仅记录，不控制运动",
+                    "5",
+                ),
+                hint(
+                    "latch_target_mm_s",
+                    "XYZ 二次触发目标 · mm/s，仅记录，不控制运动",
+                    "3",
                 ),
                 hint(
                     "xy_search_mm_s",
