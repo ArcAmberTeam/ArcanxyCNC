@@ -83,6 +83,14 @@ class Configuration:
         self.manual_axes = self.get(section, "MANUAL_HOMING") or ""
         self.z_first = self.get(section, "CONFIGURATION_REVISION") == Z_FIRST_REVISION
         self.commissioning_jog = self.get(section, "RUNTIME_MODE") == "JOG"
+        self.jog_targets = {}
+        if self.z_first:
+            for axis in "XYZ":
+                target = self.number("BETTERCNC_JOG", "Z_MM_S" if axis == "Z" else "XY_MM_S")
+                if target is not None:
+                    if not 0 < target <= (5 if axis == "Z" else 15):
+                        raise ValueError("点动目标超出范围")
+                    self.jog_targets[axis] = target
         if self.commissioning_jog and not self._valid_jog_profile():
             raise ValueError("低速点动配置未通过安全校验")
         self.dedicated_homing = (
@@ -133,7 +141,7 @@ class Configuration:
     def _homing_policy(self):
         """Validate the effective, package-prepared INI; never infer measured travel."""
         if self.commissioning_jog:
-            return "低速点动调试中，逐轴核实通道、距离及方向后再验收回零"
+            return "低速点动调试中，需验收电机映射、方向、距离和回零速度"
         section = "BETTERCNC_HOMING"
         if (
             self.get(section, "PROFILE") != "zhulong-v2"
@@ -356,6 +364,8 @@ class Configuration:
             "spindleMax": self.spindle_max,
             "maxVelocityLimit": self.max_velocity,
             "jogMaxVelocity": self.jog_max_velocity,
+            "jogTargets": self.jog_targets,
+            "commissioningJog": self.commissioning_jog,
             "jointMap": self.joint_map,
             "axisLimits": self.axis_limits,
             "noForceHoming": self.no_force_homing,

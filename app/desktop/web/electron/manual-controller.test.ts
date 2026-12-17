@@ -424,3 +424,28 @@ test('the confirmed five-axis cycle starts only an already homed program after r
   await controller.startCycle('part.ngc')
   assert.deepEqual(peer.requests.at(-1)?.params, { action: 'program.run-homed', payload: { file: 'part.ngc' } })
 })
+
+test('limit decisions are bound to the current fault and cannot energize a stopped machine', async () => {
+  const { controller, peer, advance } = await setup()
+  const id = 'f'.repeat(32)
+  const fault = { id, contacts: ['Y+'], active: true, context: 'idle', acknowledged: false,
+    canRetreat: false, canResume: false, recovering: false, plan: null }
+  Object.assign(peer.snapshot, { limitFault: fault, powered: false, estop: true })
+  await controller.poll()
+  assert.equal(controller.state.canJog, false)
+  await assert.rejects(controller.handleLimit(id, 'retreat'))
+  await assert.rejects(controller.handleLimit(id, 'resume'))
+  await assert.rejects(controller.handleLimit('stale', 'acknowledge'))
+  await controller.handleLimit(id, 'acknowledge')
+  fault.context = 'program'
+  await controller.poll()
+  await assert.rejects(controller.handleLimit(id, 'resume'))
+  await controller.handleLimit(id, 'abort')
+  advance(600)
+  controller.watchdog()
+  await assert.rejects(controller.handleLimit(id, 'abort'))
+  assert.deepEqual(peer.requests.filter(item => item.method === 'command.execute').map(item => item.params), [
+    { action: 'limit.acknowledge', payload: { id } },
+    { action: 'program.stop', payload: { limitId: id } },
+  ])
+})

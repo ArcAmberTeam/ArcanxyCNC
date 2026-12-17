@@ -53,11 +53,18 @@ const rotaryPads = computed(() => {
   }
   return pads
 })
+function jogLabel(axis: JogAxis) {
+  const entry = props.state.axes[axis]
+  if (!entry?.jogTarget) return ''
+  const actual = Math.min(entry.maxFeed / 60, entry.jogTarget)
+  const reason = props.state.commissioningJog ? '调试限速' : '轴限速'
+  return actual < entry.jogTarget ? `目标 ${entry.jogTarget} · ${reason} ${actual} mm/s` : `${actual} mm/s`
+}
 const linearFeed = 900
 const rotaryFeed = 30
 function start(axis: JogAxis, direction: JogDirection) {
   const limit = props.state.axes[axis]?.maxFeed
-  if (limit && limit > 0) emit('start', { axis, direction, feedRate: Math.min(limit, 'ABC'.includes(axis) ? rotaryFeed : linearFeed) })
+  if (limit && limit > 0) emit('start', { axis, direction, feedRate: Math.min(limit, 'ABC'.includes(axis) ? rotaryFeed : (props.state.axes[axis]?.jogTarget ?? linearFeed / 60) * 60) })
 }
 onUnmounted(() => emit('stop'))
 </script>
@@ -66,6 +73,8 @@ onUnmounted(() => emit('stop'))
   <div class="manual-page">
     <header class="control-header">
       <h1 id="manual-title">手动控制</h1>
+      <span v-if="showAxes && !showConfiguration && !state.canHomeAll && state.homeReason"
+        role="status" class="ml-3 text-sm text-muted-foreground">回零不可用 · {{ state.homeReason }}</span>
     </header>
     <section class="control-card" :class="{ overview: !showAxes && !showConfiguration }" aria-labelledby="manual-title">
       <span id="manual-connection-status" class="sr-only">
@@ -98,7 +107,7 @@ onUnmounted(() => emit('stop'))
         </SidebarMenuButton>
         <Dialog v-model:open="confirmHoming">
           <DialogTrigger as-child>
-            <Button type="button" variant="outline" class="ml-auto" :disabled="submittingHome || (!state.canHomeAll && !browserPreview)">回零</Button>
+            <Button type="button" variant="outline" class="ml-auto" :title="state.homeReason" :disabled="submittingHome || (!state.canHomeAll && !browserPreview)">回零</Button>
           </DialogTrigger>
           <DialogContent class="sm:max-w-sm" :show-close-button="false">
             <DialogTitle>确认回零</DialogTitle>
@@ -127,12 +136,12 @@ onUnmounted(() => emit('stop'))
       </div>
       <div v-else class="axis-modules" :class="{ 'linear-only': !rotaryPads.length }">
         <section v-if="xy.length" class="axis-module" aria-labelledby="xy-title">
-          <h2 id="xy-title">{{ xy.join('') }}</h2>
+          <div class="text-center"><h2 id="xy-title">{{ xy.join('') }}</h2><small>{{ jogLabel(xy[0]) }}</small></div>
           <AxisJogPad :label="xy.join('')" :vertical-axis="xy.includes('X') ? 'X' : 'Y'" :horizontal-axis="xy.length === 2 ? 'Y' : undefined" :state="state" @start="start" @stop="emit('stop')" />
         </section>
 
         <section v-if="displayedAxes.includes('Z')" class="axis-module" aria-labelledby="z-title">
-          <h2 id="z-title">Z</h2>
+          <div class="text-center"><h2 id="z-title">Z</h2><small>{{ jogLabel('Z') }}</small></div>
           <AxisJogPad label="Z" vertical-axis="Z" :state="state" @start="start" @stop="emit('stop')" />
         </section>
 

@@ -153,6 +153,7 @@ function registerMachineHandlers() {
       publishState(state)
     }
   })
+  ipcMain.handle('control:limit', (event, id: unknown, decision: unknown) => { authorize(event); return controller.handleLimit(id, decision) })
   ipcMain.handle('control:manual-home', (event, decision: unknown) => { authorize(event); return controller.finishManualHome(decision) })
   ipcMain.handle('control:home-all', (event, confirmed: unknown) => { authorize(event); return controller.homeAll(confirmed) })
   ipcMain.handle('control:power', (event, enabled: unknown) => { authorize(event); return controller.setPower(enabled) })

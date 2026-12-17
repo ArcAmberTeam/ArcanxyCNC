@@ -30,6 +30,13 @@ const LAYOUTS: [(u8, &str); 3] = [(3, "XYZ"), (4, "XYZC"), (5, "XYZBC")];
 
 #[derive(Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
+struct JogSpeed {
+    xy: f64,
+    z: f64,
+}
+
+#[derive(Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
 struct Profile {
     axes: String,
     ini: String,
@@ -42,6 +49,8 @@ struct Profile {
     manual_homing: Vec<char>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     zhulong_z_first: Option<homing::ZFirst>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    jog_mm_s: Option<JogSpeed>,
 }
 
 #[derive(Serialize, Deserialize)]

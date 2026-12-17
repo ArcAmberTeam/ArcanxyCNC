@@ -547,6 +547,149 @@ def z_first_profile():
 
 
 # --------#
+# BEGIN: LimitFaultTests
+class LimitFaultTests(unittest.TestCase):
+    def ready(self):
+        vendor = z_first_profile()
+        for key, value in {
+            "RUNTIME_MODE": "READY",
+            "SAFETY_CHAIN_VERIFIED": "YES",
+            "DRIVE_WIRING_AND_SCALE_VERIFIED": "YES",
+            "Z_RETREAT_MM": "10",
+            "Z_RETREAT_MM_S": "5",
+            "XY_RETREAT_MM": "20",
+            "XY_RETREAT_MM_S": "10",
+        }.items():
+            vendor.ini_values["BETTERCNC_HOMING", key] = value
+        vendor.ini_values["BETTERCNC_JOG", "XY_MM_S"] = "15"
+        vendor.ini_values["BETTERCNC_JOG", "Z_MM_S"] = "5"
+        return vendor, Controller(module=vendor)
+
+    def test_held_switch_on_startup_can_only_be_acknowledged(self):
+        vendor, controller = self.ready()
+        vendor.status.joint[1]["max_hard_limit"] = True
+        status = controller.poll()
+        self.assertEqual(status["jogTargets"], {"X": 15, "Y": 15, "Z": 5})
+        fault = status["limitFault"]
+        self.assertEqual(fault["contacts"], ["Y+"])
+        self.assertEqual(fault["context"], "idle")
+        self.assertFalse(fault["canRetreat"])
+        self.assertFalse(controller.dispatch("machine.override-limits"))
+        self.assertFalse(controller.dispatch("jog.start", {"limitId": fault["id"]}))
+        self.assertTrue(controller.dispatch("limit.acknowledge", {"id": fault["id"]}))
+        self.assertTrue(controller.poll()["limitFault"]["acknowledged"])
+        self.assertFalse(controller.poll()["capabilities"]["jog.start"])
+        vendor.status.joint[1]["max_hard_limit"] = False
+        self.assertIsNone(controller.poll()["limitFault"])
+        vendor.status.joint[1]["max_hard_limit"] = True
+        self.assertFalse(controller.dispatch("limit.acknowledge", {"id": fault["id"]}))
+        self.assertFalse(vendor.calls)
+
+    def test_expected_homing_switch_is_not_a_fault(self):
+        vendor, controller = self.ready()
+        z = vendor.status.joint[2]
+        z.update(homing=True, max_hard_limit=True)
+        self.assertIsNone(controller.poll()["limitFault"])
+        z["min_hard_limit"] = True
+        self.assertEqual(controller.poll()["limitFault"]["contacts"], ["Z-"])
+        z["homing"] = False
+        fault = controller.poll()["limitFault"]
+        self.assertEqual(fault["contacts"], ["Z-", "Z+"])
+        self.assertFalse(fault["canRetreat"])
+
+    def test_released_verified_single_switch_has_one_bounded_hold(self):
+        for joint, axis, pos, speed, distance in [
+            (0, "X", 80, 10, 20),
+            (1, "Y", 80, 10, 20),
+            (2, "Z", -8, 5, 10),
+        ]:
+            vendor, controller = self.ready()
+            s = vendor.status
+            s.motion_mode = vendor.TRAJ_MODE_TELEOP
+            s.position[joint] = s.actual_position[joint] = pos
+            for key in (f"JOINT_{joint}", f"AXIS_{axis}"):
+                vendor.ini_values[key, "MAX_VELOCITY"] = str(speed)
+            self.assertTrue(
+                controller.dispatch("jog.start", {"axis": axis, "direction": 1, "velocity": 1})
+            )
+            vendor.confirm()
+            controller.poll()
+            s.joint[joint]["max_hard_limit"] = True
+            fault = controller.poll()["limitFault"]
+            self.assertEqual(fault["context"], "jog")
+            self.assertFalse(fault["canRetreat"])
+            controller.stop_jog()
+            vendor.confirm()
+            controller.poll()
+            s.joint[joint]["max_hard_limit"] = False
+            self.assertTrue(controller.poll()["limitFault"]["canRetreat"])
+            payload = {"limitId": fault["id"]}
+            self.assertFalse(controller.dispatch("jog.start", {**payload, "direction": 1}))
+            self.assertTrue(controller.dispatch("jog.start", payload))
+            self.assertEqual(
+                vendor.calls[-1], ("jog", (vendor.JOG_INCREMENT, 0, joint, -speed, distance))
+            )
+            controller.stop_jog()
+            self.assertEqual(vendor.calls[-1], ("jog", (vendor.JOG_STOP, 0, joint)))
+            vendor.confirm()
+            self.assertIsNone(controller.poll()["limitFault"])
+            self.assertFalse(controller.dispatch("jog.start", payload))
+
+    def test_original_paused_task_only_and_never_after_position_loss(self):
+        for change in (
+            "none",
+            "file",
+            "homed",
+            "power",
+            "position",
+            "serial",
+            "disconnect",
+            "error",
+        ):
+            vendor, controller = self.ready()
+            s = vendor.status
+            s.task_mode = vendor.MODE_AUTO
+            s.interp_state = vendor.INTERP_PAUSED
+            s.paused = True
+            controller.poll()
+            s.joint[0]["min_hard_limit"] = True
+            fault = controller.poll()["limitFault"]
+            self.assertEqual(fault["context"], "program")
+            self.assertFalse(fault["canResume"])
+            if change == "file":
+                s.file = "other.ngc"
+            if change == "homed":
+                s.homed[1] = 0
+            if change == "power":
+                s.enabled = False
+            if change == "position":
+                s.actual_position[0] += 1
+            if change == "serial":
+                s.echo_serial_number += 1
+            if change == "disconnect":
+                vendor.available = False
+            if change == "error":
+                vendor.errors.append((vendor.NML_ERROR, "fault"))
+            controller.poll()
+            vendor.available = True
+            s.enabled = True
+            s.homed[1] = 1
+            s.joint[0]["min_hard_limit"] = False
+            self.assertFalse(controller.dispatch("program.resume"))
+            resumed = controller.dispatch("program.resume", {"limitId": fault["id"]})
+            self.assertEqual(resumed, change == "none", change)
+            if resumed:
+                self.assertEqual(vendor.calls, [("auto", (vendor.AUTO_RESUME,))])
+            else:
+                self.assertTrue(controller.dispatch("program.stop"))
+                self.assertEqual(vendor.calls, [("abort", ())])
+
+
+# END: LimitFaultTests
+# --------#
+
+
+# --------#
 # BEGIN: StagedHomingTests
 class StagedHomingTests(unittest.TestCase):
     def test_jog_stage_only_permits_low_speed_joint_holds_without_homing(self):

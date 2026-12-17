@@ -81,6 +81,15 @@ impl Settings {
         ] {
             *text = ini::set(text, "BETTERCNC_HOMING", key, value)?;
         }
+        if let Some(jog) = &self.launcher.profiles[&5].jog_mm_s {
+            for (key, speed, maximum) in [("XY_MM_S", jog.xy, 15.0), ("Z_MM_S", jog.z, 5.0)] {
+                require(
+                    speed.is_finite() && speed > 0.0 && speed <= maximum,
+                    "点动目标必须大于零，XY 上限 15，Z 上限 5 mm/s",
+                )?;
+                *text = ini::set(text, "BETTERCNC_JOG", key, &speed.to_string())?;
+            }
+        }
         let mut linear = 0.0_f64;
         let mut angular = 0.0_f64;
         for (index, axis) in "XYZBC".chars().enumerate() {

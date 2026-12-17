@@ -1,5 +1,5 @@
 import { onMounted, onUnmounted, readonly, shallowRef } from 'vue'
-import { offlineState, type ControlBridge, type JogRequest } from '../../bridge'
+import { offlineState, type ControlBridge, type LimitDecision, type JogRequest } from '../../bridge'
 
 declare global {
   interface Window { cncControl?: ControlBridge }
@@ -52,6 +52,16 @@ export function useControllerConnection() {
     catch (problem) { error.value = problem instanceof Error ? problem.message : String(problem) }
     finally { submittingHome.value = false }
   }
+  async function handleLimit(id: string, decision: LimitDecision) {
+    if (!bridge || state.value.limitFault?.id !== id) return
+    error.value = ''
+    bridge.heartbeat()
+    try { await bridge.handleLimit(id, decision) }
+    catch (problem) {
+      if (decision === 'retreat') stop()
+      error.value = problem instanceof Error ? problem.message : String(problem)
+    }
+  }
   async function finishManualHome(decision: 'confirm' | 'cancel') {
     if (!bridge || submittingHome.value) return
     submittingHome.value = true
@@ -98,5 +108,5 @@ export function useControllerConnection() {
     document.removeEventListener('visibilitychange', hidden)
   })
   return { state: readonly(state), error: readonly(error), start, stop, chooseProgram, startCycle, emergencyStop, resetEmergencyStop,
-    setMachineControl, setSpindle, homeAll, finishManualHome, submittingHome: readonly(submittingHome), axisProfiles: window.cncAxisProfiles }
+    setMachineControl, setSpindle, homeAll, handleLimit, finishManualHome, submittingHome: readonly(submittingHome), axisProfiles: window.cncAxisProfiles }
 }

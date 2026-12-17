@@ -1,4 +1,4 @@
-import { jogAxes, offlineState, type ControlState, type JogAxis, type JogRequest } from '../bridge.js'
+import { jogAxes, offlineState, type ControlState, type LimitFault, type JogAxis, type JogRequest } from '../bridge.js'
 import { RemoteError } from './session.js'
 import { activeAxisSettings, machineReadings } from './machine-readings.js'
 
@@ -13,6 +13,30 @@ const positive = (value: unknown): value is number => typeof value === 'number' 
 const record = (value: unknown): Record<string, unknown> => {
   if (!value || typeof value !== 'object' || Array.isArray(value)) throw new Error('控制服务返回了无效状态')
   return value as Record<string, unknown>
+}
+
+function readLimit(value: unknown): LimitFault | null {
+  if (value == null) return null
+  const fault = record(value)
+  if (typeof fault.id !== 'string' || !/^[a-f0-9]{32}$/.test(fault.id)
+    || !Array.isArray(fault.contacts) || !fault.contacts.length || fault.contacts.length > 32
+    || !fault.contacts.every(pin => typeof pin === 'string' && /^(?:[XYZABCUVW]|J\d+)[+-]$/.test(pin))
+    || !['idle', 'jog', 'program'].includes(String(fault.context))
+    || ['active', 'acknowledged', 'canResume', 'canRetreat', 'recovering'].some(key => typeof fault[key] !== 'boolean')) {
+    throw new Error('限位反馈无效')
+  }
+  if (fault.plan != null) {
+    const plan = record(fault.plan)
+    if (!['X', 'Y', 'Z'].includes(String(plan.axis)) || ![1, -1].includes(Number(plan.direction))
+      || typeof plan.direction !== 'number' || fault.contacts.length !== 1
+      || fault.contacts[0] !== String(plan.axis) + (plan.direction === 1 ? '-' : '+')
+      || plan.speed !== (plan.axis === 'Z' ? 5 : 10) || plan.distance !== (plan.axis === 'Z' ? 10 : 20)) {
+      throw new Error('退让目标无效')
+    }
+  }
+  if ((fault.canResume && (fault.context !== 'program' || fault.active))
+    || (fault.canRetreat && (fault.context !== 'jog' || fault.active || !fault.plan))) throw new Error('限位恢复状态无效')
+  return fault as unknown as LimitFault
 }
 
 // Only explicit, one-to-one trivkins mappings can label a joint with an axis name.
@@ -50,7 +74,7 @@ export class ManualController {
   private localCommandError = ''
   private nextConnect = 0
   private closed = false
-  private jogTarget?: { axis: JogAxis; mode: 'joint' | 'world'; joint?: number; units: number; manual: string }
+  private jogTarget?: { axis: JogAxis; mode: 'joint' | 'world'; joint?: number; units: number; manual: string; limitId?: string }
 
   constructor(
     private transport: ControlTransport,
@@ -80,7 +104,8 @@ export class ManualController {
     for (const axis of activeAxes ?? []) {
       const name = jogAxes.find(name => name === axis.name)
       if (name && axis.maxFeed !== null && (data.motionMode !== 'joint' || mappedJoint(data, name) !== undefined)) {
-        axes[name] = { maxFeed: axis.maxFeed, unit: axis.unit }
+        const target = data.jogTargets && record(data.jogTargets)[name]
+        axes[name] = { maxFeed: axis.maxFeed, unit: axis.unit, ...(positive(target) ? { jogTarget: target } : {}) }
       }
     }
     const manual: JogAxis[] = []
@@ -94,8 +119,10 @@ export class ManualController {
     }
     const canFinish = manual.length > 0 && data.motionMode === 'joint' && data.powered === true
       && data.estop === false && !this.held && !this.starting && !this.stopping
+    const limitFault = data.connected ? readLimit(data.limitFault) : null
     let reason = ''
     if (!data.connected) reason = '控制服务已连接，LinuxCNC 尚未就绪'
+    else if (limitFault && !(this.held && this.jogTarget?.limitId === limitFault.id && limitFault.recovering)) reason = '请先处理限位故障'
     else if (data.estop !== false) reason = '机床处于急停状态'
     else if (data.powered !== true) reason = '机床尚未启动'
     else if (typeof data.homingMessage === 'string' && data.homingMessage && capabilities['jog.start'] !== true && !this.held) reason = data.homingMessage
@@ -107,13 +134,17 @@ export class ManualController {
     const commandError = data.commandState === 'error' || data.commandState === 'unknown'
       ? String(data.commandMessage || '控制命令结果异常，请检查机床状态') : ''
     this.state = {
-      serviceConnected: true, connected: data.connected,
+      serviceConnected: true, connected: data.connected, limitFault, commissioningJog: data.commissioningJog === true,
       readings: machineReadings(data, capabilities),
       canJog: !reason && capabilities['jog.start'] === true && !this.held && !this.starting && !this.stopping,
       jogMode: data.connected && (data.motionMode === 'joint' || data.motionMode === 'world') ? data.motionMode : null,
       canSetPower: data.connected && capabilities['machine.power'] === true && !this.held && !this.starting && !this.stopping,
       powered: data.connected && typeof data.powered === 'boolean' ? data.powered : null,
       canHomeAll: data.connected && capabilities['machine.power-and-home'] === true && !this.held,
+      homeReason: limitFault ? '请先处理限位故障' : [data.estop ? '急停中' : '',
+        typeof data.homingMessage === 'string' && data.homingMessage ? data.homingMessage :
+          !data.estop && data.powered && typeof data.homeAllUnavailableReason === 'string' ? data.homeAllUnavailableReason : '',
+      ].filter(Boolean).join(' · '),
       manualHomingAxes: manual,
       canConfirmManualHome: canFinish && capabilities['machine.manual-home-confirm'] === true,
       canCancelManualHome: canFinish && capabilities['machine.manual-home-cancel'] === true,
@@ -132,7 +163,7 @@ export class ManualController {
 
   private sameJogTarget() {
     const target = this.jogTarget
-    return !!target && this.snapshot.motionMode === target.mode
+    return !!target && target.limitId === this.state.limitFault?.id && this.snapshot.motionMode === target.mode
       && this.state.manualHomingAxes.join('') === target.manual
       && (target.mode !== 'joint' || mappedJoint(this.snapshot, target.axis) === target.joint)
       && ('ABC'.includes(target.axis) ? this.snapshot.angularUnits : this.snapshot.linearUnits) === target.units
@@ -178,7 +209,7 @@ export class ManualController {
       void this.stop()
     }
     if (this.now() - this.sampledAt >= 500 && (this.state.canEstop || this.state.estop !== null || this.state.canJog || this.state.canHomeAll || this.state.readings || this.state.programFile !== null)) {
-      this.state = { ...this.state, manualHomingAxes: [], canConfirmManualHome: false, canCancelManualHome: false, readings: null, activeAxes: null, axes: {}, programFile: null, canStartCycle: false, canJog: false, jogMode: null, canSetPower: false, powered: null, canHomeAll: false, canEstop: false, estop: null, reason: '机床状态已过期，等待更新' }
+      this.state = { ...this.state, limitFault: null, homeReason: '机床状态已过期', manualHomingAxes: [], canConfirmManualHome: false, canCancelManualHome: false, readings: null, activeAxes: null, axes: {}, programFile: null, canStartCycle: false, canJog: false, jogMode: null, canSetPower: false, powered: null, canHomeAll: false, canEstop: false, estop: null, reason: '机床状态已过期，等待更新' }
       this.emit()
     }
   }
@@ -204,8 +235,17 @@ export class ManualController {
     if (mode !== 'joint' && mode !== 'world') throw new Error('机床运动模式未知')
     const joint = mode === 'joint' ? mappedJoint(this.snapshot, axis) : undefined
     if (mode === 'joint' && joint === undefined) throw new Error('当前轴没有唯一的关节映射')
+    await this.hold({ axis, mode, joint, units, manual: manual.join('') }, feedRate, {
+      axis, direction, mode, ...(mode === 'joint' ? { joint } : {}),
+      ...(manual.length ? { manualHoming: true } : {}),
+      velocity: feedRate * units / 60, increment: 0,
+    })
+  }
+
+  private async hold(target: NonNullable<ManualController['jogTarget']>, feedRate: number, payload: Record<string, unknown>) {
+    const { axis } = target
     const generation = ++this.generation
-    this.jogTarget = { axis, mode, joint, units, manual: manual.join('') }
+    this.jogTarget = target
     this.held = true
     this.starting = true
     this.localCommandError = ''
@@ -213,11 +253,7 @@ export class ManualController {
     this.emit()
     try {
       const result = await this.transport.request('command.execute', {
-        action: 'jog.start', payload: {
-          axis, direction, mode, ...(mode === 'joint' ? { joint } : {}),
-          ...(manual.length ? { manualHoming: true } : {}),
-          velocity: feedRate * units / 60, increment: 0,
-        },
+        action: 'jog.start', payload,
       }, () => generation === this.generation && this.held && this.sameJogTarget() && this.fresh()
         && this.now() - this.sampledAt < 500 && feedRate <= (this.state.axes[axis]?.maxFeed ?? 0))
       this.accept(result)
@@ -321,6 +357,24 @@ export class ManualController {
     } finally { this.submittingHome = false }
   }
 
+  async handleLimit(id: unknown, decision: unknown) {
+    const fault = this.state.limitFault
+    if (!fault || fault.id !== id || fault.acknowledged || !this.transport.connected) throw new Error('限位状态已变化')
+    const current = () => this.state.limitFault?.id === id && this.state.limitFault?.acknowledged === false
+    if (decision === 'abort' && fault.context === 'program') {
+      await this.sendControl('program.stop', { limitId: id }, current)
+    } else if (decision === 'resume' && fault.context === 'program') {
+      await this.sendControl('program.resume', { limitId: id }, () => current() && this.state.limitFault?.canResume === true)
+    } else if (decision === 'acknowledge' && fault.context !== 'program') {
+      await this.sendControl('limit.acknowledge', { id }, current)
+    } else if (decision === 'retreat' && fault.canRetreat && fault.plan && this.state.jogMode === 'world'
+      && this.state.powered && this.state.estop === false && this.snapshot.linearUnits === 1
+      && !this.held && !this.starting && !this.stopping && this.fresh() && this.now() - this.sampledAt < 500) {
+      await this.hold({ axis: fault.plan.axis, mode: 'world', units: 1, manual: '', limitId: fault.id },
+        fault.plan.speed * 60, { limitId: fault.id })
+    } else throw new Error('限位恢复条件不满足')
+  }
+
   async finishManualHome(decision: unknown) {
     if (decision !== 'confirm' && decision !== 'cancel') throw new Error('手动回零操作无效')
     if (this.submittingHome) throw new Error('回零请求正在提交')
@@ -369,7 +423,7 @@ export class ManualController {
     })
   }
 
-  private async sendControl(action: 'machine.manual-home-confirm' | 'machine.manual-home-cancel' | 'machine.estop' | 'machine.power' | 'machine.power-and-home' | 'program.home-and-run' | 'program.run-homed' | 'coolant.flood' | 'override.feed' | 'spindle.forward' | 'spindle.reverse' | 'spindle.stop', payload: Record<string, unknown>, allowed: () => boolean) {
+  private async sendControl(action: 'limit.acknowledge' | 'program.stop' | 'program.resume' | 'machine.manual-home-confirm' | 'machine.manual-home-cancel' | 'machine.estop' | 'machine.power' | 'machine.power-and-home' | 'program.home-and-run' | 'program.run-homed' | 'coolant.flood' | 'override.feed' | 'spindle.forward' | 'spindle.reverse' | 'spindle.stop', payload: Record<string, unknown>, allowed: () => boolean) {
     const generation = this.generation
     const current = () => this.transport.connected && this.fresh() && this.now() - this.sampledAt < 500
       && (action === 'spindle.stop' || (generation === this.generation && !this.held)) && allowed()

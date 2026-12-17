@@ -14,6 +14,18 @@ pub(super) struct ZFirst {
     z_target_mm_s: Option<f64>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     latch_target_mm_s: Option<f64>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    xy_latch_target_mm_s: Option<f64>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    z_latch_target_mm_s: Option<f64>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    xy_retreat_mm: Option<f64>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    z_retreat_mm: Option<f64>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    xy_retreat_mm_s: Option<f64>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    z_retreat_mm_s: Option<f64>,
     xy_search_mm_s: f64,
     z_search_mm_s: f64,
 }
@@ -147,13 +159,24 @@ impl Profile {
 
 impl ZFirst {
     fn render(&self, text: &mut String) -> io::Result<()> {
+        require(
+            self.latch_target_mm_s.is_none()
+                || (self.xy_latch_target_mm_s.is_none() && self.z_latch_target_mm_s.is_none()),
+            "请勿混用通用和分轴二次触发目标",
+        )?;
         for (key, proposed) in [
             ("XY_SEARCH_TARGET_MM_S", self.xy_target_mm_s),
             ("Z_SEARCH_TARGET_MM_S", self.z_target_mm_s),
             ("LATCH_TARGET_MM_S", self.latch_target_mm_s),
+            ("XY_LATCH_TARGET_MM_S", self.xy_latch_target_mm_s),
+            ("Z_LATCH_TARGET_MM_S", self.z_latch_target_mm_s),
+            ("XY_RETREAT_MM", self.xy_retreat_mm),
+            ("Z_RETREAT_MM", self.z_retreat_mm),
+            ("XY_RETREAT_MM_S", self.xy_retreat_mm_s),
+            ("Z_RETREAT_MM_S", self.z_retreat_mm_s),
         ] {
             if let Some(speed) = proposed {
-                require(speed.is_finite() && speed > 0.0, "寻零目标速度必须大于零")?;
+                require(speed.is_finite() && speed > 0.0, "回零或退让目标必须大于零")?;
                 *text = ini::set(text, SECTION, key, &speed.to_string())?;
             }
         }

@@ -14,6 +14,7 @@ from ._config import AXES, SYSTEMS, Configuration
 from ._files import atomic_write, confined_path, tool_table
 from ._hal_feedback import HalFeedback
 from ._homing_requests import HomingRequests
+from ._limit_fault import LimitFault, contacts
 from ._received import ACTIVE, ReceivedPrograms
 from ._status import observe, offline
 
@@ -56,6 +57,8 @@ class Controller:
         self._action = ""
         self._error_context = {}
         self._jogs = set()
+        self._jog_contact = None
+        self._limit = None
         self._manual_pending = ""
         self._errors = deque(maxlen=100)
         self._command_state = "idle"
@@ -85,14 +88,76 @@ class Controller:
                 message = "XYZ 已回零，请手动调整旋转轴并确认"
         if self._action == "machine.manual-home-confirm" and state in ("completed", "unknown"):
             self._manual_pending = ""
+        if (
+            state == "completed"
+            and self._limit
+            and self._action in ("program.stop", "program.resume")
+        ):
+            if not self._limit.active:
+                self._limit = None
+            elif self._action == "program.stop":
+                self._limit.acknowledged = True
+        if (
+            self._limit
+            and self._limit.recovering
+            and state == "completed"
+            and self._action == "jog.stop"
+        ):
+            self._limit = None
+        if state == "unknown" and self._limit:
+            self._limit.trusted = False
         self._command_state = state
         self._command_message = message
         if state in ("completed", "error", "unknown"):
             self._steps.clear()
         self._publish()
 
+    def _limit_info(self):
+        if not self._limit or not self._snapshot["connected"]:
+            return None
+        return self._limit.snapshot(
+            self._snapshot, self._config, not self._steps and not self._jogs
+        )
+
+    def _observe_limits(self, previous):
+        if not self._config.z_first:
+            self._limit = None
+            return
+        pins = contacts(self._stat, self._config)
+        s = self._snapshot
+        old = self._limit
+        if pins and (not old or not old.active or old.pins != pins):
+            self._limit = LimitFault(
+                pins,
+                previous,
+                s,
+                self._stat,
+                self._config,
+                self._jog_contact if self._jogs else None,
+            )
+            if old:
+                self._limit.trusted = False
+                if old.context == "program" and not old.acknowledged:
+                    self._limit.context = "program"
+            self._manual_pending = ""
+            if self._command_state == "unknown":
+                self._limit.trusted = False
+            if self._steps and self._action not in (
+                "program.stop",
+                "machine.estop",
+                "machine.power",
+                "jog.stop",
+                "spindle.stop",
+            ):
+                self._result("error", "触发硬限位，后续步骤已取消")
+        if self._limit:
+            self._limit.observe(pins, s, self._stat, self._module)
+            if not pins and (self._limit.acknowledged or self._limit.context == "idle"):
+                self._limit = None
+
     def _publish(self):
         self._snapshot.update(
+            limitFault=self._limit_info(),
             manualHomingAxes=list(self._manual_pending),
             camJob=deepcopy(self._cam_job),
             commandState=self._command_state,
@@ -138,6 +203,8 @@ class Controller:
         self._stat = self._command = self._error_channel = None
         if self._hal_feedback is not None:
             self._hal_feedback.close()
+        if self._limit:
+            self._limit.trusted = False
         self._snapshot = offline(message)
         self._publish()
 
@@ -164,7 +231,9 @@ class Controller:
                 os.path.realpath(path) if path else None
             ):
                 self._config = Configuration(self._module, path)
+            previous = self._snapshot
             self._snapshot = observe(self._stat, self._module, self._config)
+            self._observe_limits(previous)
             rpm, geometry = (
                 self._hal_feedback.read(self._config.kinematics_model)
                 if self._hal_feedback is not None
@@ -190,6 +259,8 @@ class Controller:
                 kind, message = error
                 is_error = kind in (self._constant("NML_ERROR"), self._constant("OPERATOR_ERROR"))
                 self._errors.append({"kind": int(kind), "message": str(message), "error": is_error})
+                if is_error and self._limit:
+                    self._limit.trusted = False
                 if is_error and self._manual_pending:
                     self._manual_pending = ""
                     if self._jogs and self._action != "jog.stop":
@@ -430,6 +501,15 @@ class Controller:
             self._command_message = "等待 LinuxCNC 确认：" + self._action
             if step.method == "jog" and step.args[0] != self._constant("JOG_STOP"):
                 self._jogs.add((step.args[1], step.args[2]))
+                index = step.args[2]
+                labels = [a for a, js in self._config.joint_map.items() if js == [index]]
+                axis = (labels[0] if len(labels) == 1 else "?") if step.args[1] else AXES[index]
+                self._jog_contact = axis + ("+" if step.args[3] > 0 else "-")
+                if self._limit:
+                    self._limit.trusted = False
+                    self._limit.recovering = True
+            if self._limit and self._action in ("program.resume", "program.stop"):
+                self._limit.trusted = False
         except ValueError as error:
             self._result("error", str(error))
         except Exception as error:
@@ -469,6 +549,19 @@ class Controller:
         }
         try:
             self._guard("connected")
+            if action == "limit.acknowledge":
+                fault = self._limit
+                self._require(
+                    fault and fault.id == payload.get("id") and fault.context != "program",
+                    "限位状态已变化",
+                )
+                self._require(not self._jogs, "请先停止点动")
+                fault.acknowledged = True
+                fault.trusted = False
+                if not fault.active:
+                    self._limit = None
+                self._publish()
+                return True
             if self._config.commissioning_jog:
                 self._require(
                     action
@@ -537,6 +630,7 @@ class Controller:
         store.update(record, state, message)
 
     def _cam_idle(self):
+        self._require(not self._limit, "请先处理限位故障")
         self._require(not self._steps and not self._jogs, "上一条命令尚未完成")
         self._require(not self._cam_job or self._cam_job["state"] not in ACTIVE, "已有 CAM 作业")
 
@@ -797,6 +891,38 @@ class Controller:
 
     def _plan(self, action, payload):
         s, config = self._snapshot, self._config
+        if self._limit:
+            info = self._limit_info()
+            if action == "jog.start" and info["canRetreat"] and payload == {"limitId": info["id"]}:
+                plan = info["plan"]
+                self._guard("homedIdle")
+                self._require(self._switches_clear(), "请检查限位开关和驱动报警")
+                return [
+                    self._step(
+                        "jog",
+                        self._constant("JOG_INCREMENT"),
+                        0,
+                        AXES.index(plan["axis"]),
+                        plan["direction"] * plan["speed"],
+                        plan["distance"],
+                        guard="homedIdle",
+                        active_result=True,
+                    )
+                ]
+            self._require(
+                action in ("program.stop", "spindle.stop")
+                or (action == "machine.estop" and self._boolean(payload, s["estop"]))
+                or (action == "machine.power" and not self._boolean(payload, s["powered"]))
+                or (
+                    action == "program.resume"
+                    and info["canResume"]
+                    and payload == {"limitId": info["id"]}
+                    and self._switches_clear()
+                ),
+                "请先处理限位故障，位置丢失后必须重新回零",
+            )
+        elif "limitId" in payload:
+            raise ValueError("限位故障已变化")
         if action == "machine.estop":
             enabled = self._boolean(payload, s["estop"])
             target = self._constant("STATE_ESTOP" if enabled else "STATE_ESTOP_RESET")
@@ -1011,6 +1137,8 @@ class Controller:
                     )
                     index = joints[0]
                 limit = config.joint_limits.get(index)
+            if limit and axis in config.jog_targets:
+                limit = min(limit, config.jog_targets[axis])
             self._error_context["limit"] = limit
             self._require(limit is not None and limit > 0, "INI 缺少所选轴或 joint 的最大速度")
             velocity = self._number(payload.get("velocity"), "点动速度 (机床单位/秒)", 0, limit)
@@ -1156,6 +1284,7 @@ class Controller:
                 )
             ]
         if action == "machine.override-limits":
+            self._require(not config.z_first, "烛龙五轴配置禁止覆盖限位")
             self._guard("idle")
             self._require(
                 any(
@@ -1382,6 +1511,7 @@ class Controller:
             "spindle.decrease": idle and bool(s["spindleDirection"]) and free,
             "spindle.brake": idle and not s["spindleDirection"] and free,
             "machine.override-limits": idle
+            and not self._config.z_first
             and free
             and bool(
                 self._stat
@@ -1431,6 +1561,13 @@ class Controller:
             clear = connected and self._jog_setup_clear()
             caps["machine.power"] = caps["machine.power"] and (s["powered"] or clear)
             caps["jog.start"] = idle and free and clear
+        if self._limit:
+            for key in caps:
+                if key not in ("machine.estop", "jog.stop", "program.stop", "spindle.stop"):
+                    caps[key] = False
+            caps["machine.power"] = connected and s["powered"]
+            fault = self._limit_info()
+            caps["program.resume"] = bool(fault and fault["canResume"])
         return caps
 
 

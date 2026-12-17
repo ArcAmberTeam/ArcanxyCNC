@@ -109,7 +109,22 @@ export interface JogRequest {
   feedRate: number
 }
 
+export type LimitDecision = 'acknowledge' | 'abort' | 'resume' | 'retreat'
+export interface LimitFault {
+  id: string
+  contacts: readonly string[]
+  context: 'idle' | 'jog' | 'program'
+  active: boolean
+  acknowledged: boolean
+  canResume: boolean
+  canRetreat: boolean
+  recovering: boolean
+  plan: { axis: 'X' | 'Y' | 'Z'; direction: JogDirection; distance: number; speed: number } | null
+}
+
 export interface ControlState {
+  limitFault: LimitFault | null
+  commissioningJog: boolean
   readings: MachineReadings | null
   serviceConnected: boolean
   connected: boolean
@@ -118,6 +133,7 @@ export interface ControlState {
   canSetPower: boolean
   powered: boolean | null
   canHomeAll: boolean
+  homeReason: string
   manualHomingAxes: readonly JogAxis[]
   canConfirmManualHome: boolean
   canCancelManualHome: boolean
@@ -127,7 +143,7 @@ export interface ControlState {
   estop: boolean | null
   jogging: boolean
   activeAxes: readonly ActiveAxis[] | null
-  axes: Partial<Record<JogAxis, { maxFeed: number; unit: 'mm' | 'deg' }>>
+  axes: Partial<Record<JogAxis, { maxFeed: number; jogTarget?: number; unit: 'mm' | 'deg' }>>
   reason: string
   error: string
   commandState: string
@@ -136,6 +152,7 @@ export interface ControlState {
 export interface ControlBridge {
   setPower(enabled: boolean): Promise<void>
   homeAll(clearanceConfirmed: true): Promise<void>
+  handleLimit(id: string, decision: LimitDecision): Promise<void>
   finishManualHome(decision: 'confirm' | 'cancel'): Promise<void>
   setSpindle(direction: -1 | 0 | 1, rpm?: number): Promise<void>
   setFlood(enabled: boolean): Promise<void>
@@ -153,8 +170,8 @@ export interface ControlBridge {
 
 export function offlineState(reason: string): ControlState {
   return {
-    serviceConnected: false, connected: false, canJog: false, jogMode: null, canSetPower: false, powered: null, canHomeAll: false, canEstop: false, estop: null,
-    manualHomingAxes: [], canConfirmManualHome: false, canCancelManualHome: false,
+    serviceConnected: false, connected: false, canJog: false, jogMode: null, canSetPower: false, powered: null, canHomeAll: false, homeReason: reason, canEstop: false, estop: null,
+    limitFault: null, commissioningJog: false, manualHomingAxes: [], canConfirmManualHome: false, canCancelManualHome: false,
     programFile: null, canStartCycle: false, jogging: false, axes: {}, activeAxes: null, readings: null, reason, error: '', commandState: 'disconnected',
   }
 }

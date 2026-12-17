@@ -29,10 +29,16 @@
         "B",
         "C"
       ],
+      "jog_mm_s": { "xy": 15, "z": 5 },
       "zhulong_z_first": {
-        "xy_target_mm_s": 20,
-        "z_target_mm_s": 5,
-        "latch_target_mm_s": 3,
+        "xy_target_mm_s": 35,
+        "z_target_mm_s": 10,
+        "xy_latch_target_mm_s": 10,
+        "z_latch_target_mm_s": 3,
+        "xy_retreat_mm": 20,
+        "z_retreat_mm": 10,
+        "xy_retreat_mm_s": 10,
+        "z_retreat_mm_s": 5,
         "xy_search_mm_s": 2,
         "z_search_mm_s": 1
       }
