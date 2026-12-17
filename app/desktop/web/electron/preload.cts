@@ -1,5 +1,5 @@
 import { contextBridge, ipcRenderer } from 'electron'
-import type { AdminSudoBridge, AxisProfileBridge, ControlBridge, ControlState, JogRequest, SystemBridge, TerminalBridge, TerminalEvent } from '../bridge.js' with { "resolution-mode": "import" }
+import type { AdminSudoBridge, AxisProfileBridge, ControlBridge, ControlState, JogRequest, ModelLibraryBridge, SystemBridge, TerminalBridge, TerminalEvent } from '../bridge.js' with { "resolution-mode": "import" }
 
 const desktopPreview = process.argv.includes('--desktop-preview')
 const stateListeners = new Set<(state: ControlState) => void>()
@@ -19,6 +19,9 @@ const bridge: ControlBridge = {
   startJog: (request: JogRequest) => ipcRenderer.invoke('control:start', request),
   stopJog: () => ipcRenderer.send('control:stop'),
   chooseProgram: () => ipcRenderer.invoke('control:choose-program'),
+  startDemo: (revision, xyz, confirmed) => ipcRenderer.invoke('control:demo', revision, xyz, confirmed),
+  stopDemo: () => ipcRenderer.invoke('control:demo-stop'),
+  startModel: (name, revision, confirmed) => ipcRenderer.invoke('control:model', name, revision, confirmed),
   startCycle: file => ipcRenderer.invoke('control:cycle', file),
   emergencyStop: () => ipcRenderer.invoke('control:estop'),
   resetEmergencyStop: confirmed => ipcRenderer.invoke('control:estop-reset', confirmed),
@@ -29,6 +32,11 @@ const bridge: ControlBridge = {
   },
 }
 if (!desktopPreview) contextBridge.exposeInMainWorld('cncControl', bridge)
+const models: ModelLibraryBridge = {
+  list: () => ipcRenderer.invoke('models:list'),
+  read: (name, revision, file) => ipcRenderer.invoke('models:read', name, revision, file),
+}
+contextBridge.exposeInMainWorld('cncModels', models)
 const systemBridge: SystemBridge = { getInfo: () => ipcRenderer.invoke('system:info') }
 contextBridge.exposeInMainWorld('cncSystem', systemBridge)
 const adminSudo: AdminSudoBridge = {

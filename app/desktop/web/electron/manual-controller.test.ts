@@ -468,3 +468,69 @@ test('limit decisions are bound to the current fault and cannot energize a stopp
     { action: 'program.stop', payload: { limitId: id } },
   ])
 })
+
+test('model machining waits for the exact open receipt and rechecks the local revision', async () => {
+  const { controller, peer } = await setup()
+  const file = '/programs/3dlist/fixture/part.nc'
+  Object.assign(peer.snapshot, { file: 'old.nc', commandState: 'sent' })
+  Object.assign(peer.snapshot.capabilities, { 'file.open': true, 'program.home-and-run': true })
+  await controller.poll()
+  let checks = 0
+  const resolve = async () => { checks++; return file }
+  await assert.rejects(controller.startModel(resolve, false))
+  const start = controller.startModel(resolve, true)
+  await new Promise(done => setImmediate(done))
+  assert.deepEqual(peer.requests.at(-1)?.params, { action: 'file.open', payload: { path: file } })
+  await assert.rejects(controller.startModel(resolve, true))
+  Object.assign(peer.snapshot, { file, commandState: 'completed' })
+  await controller.poll()
+  await start
+  assert.equal(checks, 2)
+  assert.deepEqual(peer.requests.at(-1)?.params, { action: 'program.home-and-run', payload: { file } })
+})
+
+test('different, stale, cancelled or replaced model loads never start a cycle', async () => {
+  for (const scenario of ['wrong', 'stale', 'cancel', 'changed', 'unknown']) {
+    const { controller, peer, advance } = await setup()
+    Object.assign(peer.snapshot, { file: 'part.ngc', commandState: 'sent' })
+    Object.assign(peer.snapshot.capabilities, { 'file.open': true, 'program.run-homed': true })
+    await controller.poll()
+    let calls = 0
+    const result = assert.rejects(controller.startModel(async () => {
+      if (++calls === 2 && scenario === 'changed') throw new Error('changed')
+      return 'part.ngc'
+    }, true))
+    await new Promise(done => setImmediate(done))
+    if (scenario === 'cancel') await controller.stop()
+    if (scenario === 'stale') advance(600)
+    Object.assign(peer.snapshot, { file: scenario === 'wrong' ? 'wrong' : 'part.ngc',
+      commandState: scenario === 'unknown' ? 'unknown' : 'completed' })
+    await controller.poll()
+    await result
+    assert.deepEqual(peer.requests.filter(x => x.method === 'command.execute').map(x => x.params.action), ['file.open'])
+  }
+})
+
+test('Orbit needs a fresh confirmed position and renews only its own foreground lease', async () => {
+  const { controller, peer, blur } = await setup()
+  const point = [1, 2, 3]
+  Object.assign(peer.snapshot, { actualPosition: [...point, 0, 0, 0, 0, 0, 0] })
+  Object.assign(peer.snapshot.capabilities, { 'program.orbit-demo': true })
+  await controller.poll()
+  const verify = async () => {}
+  await assert.rejects(controller.startDemo(verify, point, false))
+  await assert.rejects(controller.startDemo(verify, [1, 2, 4], true))
+  await assert.rejects(controller.startDemo(async () => { throw new Error('different') }, point, true))
+  Object.assign(peer.snapshot, { orbitDemoActive: true })
+  await controller.startDemo(verify, point, true)
+  assert.deepEqual(peer.requests.filter(x => x.method === 'command.execute').map(x => x.params), [
+    { action: 'program.orbit-demo', payload: { clearanceConfirmed: true, parkedXYZ: point } },
+  ])
+  await controller.poll()
+  assert.equal(peer.requests.at(-1)?.params.jog_lease, true)
+  blur()
+  controller.watchdog()
+  await controller.poll()
+  assert.ok(peer.requests.some(x => x.params.action === 'program.stop'))
+  assert.equal(peer.requests.at(-1)?.params.jog_lease, false)
+})

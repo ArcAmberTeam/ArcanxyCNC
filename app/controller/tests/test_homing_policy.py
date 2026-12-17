@@ -774,6 +774,135 @@ class StagedHomingTests(unittest.TestCase):
                 del values[section, field]
         return vendor
 
+    def orbit_ready(self):
+        vendor = self.wrapped_profile()
+        s = vendor.status
+        s.motion_mode = vendor.TRAJ_MODE_TELEOP
+        s.tool_in_spindle = 0
+        s.position[2] = s.actual_position[2] = -3.0
+        for joint in s.joint:
+            joint.update(enabled=True, fault=False, min_soft_limit=False, max_soft_limit=False)
+        for field, value in (
+            ("RUNTIME_MODE", "READY"),
+            ("SAFETY_CHAIN_VERIFIED", "YES"),
+            ("DRIVE_WIRING_AND_SCALE_VERIFIED", "YES"),
+        ):
+            vendor.ini_values["BETTERCNC_HOMING", field] = value
+        for j, axis in enumerate("BC", 3):
+            vendor.ini_values["BETTERCNC_JOG", axis + "_DEG_S"] = "5"
+            for section in (f"JOINT_{j}", "AXIS_" + axis):
+                vendor.ini_values[section, "MAX_VELOCITY"] = "5"
+        payload = {"clearanceConfirmed": True, "parkedXYZ": [1, 2, -3]}
+        return vendor, Controller(module=vendor), payload
+
+    def test_orbit_only_indexes_bc_after_each_confirmed_arrival(self):
+        vendor, controller, payload = self.orbit_ready()
+        action = "program.orbit-demo"
+        status = controller.poll()
+        self.assertTrue(status["capabilities"][action], status["orbitDemoReason"])
+        self.assertTrue(controller.dispatch(action, payload))
+        peak = 0
+        s = vendor.status
+        for i in range(50):
+            method, args = vendor.calls[-1]
+            self.assertEqual(method, "jog")
+            kind, mode, axis, velocity, distance = args
+            self.assertEqual((kind, mode), (vendor.JOG_INCREMENT, 0))
+            self.assertIn(axis, (4, 5))
+            self.assertEqual(abs(velocity), 3)
+            self.assertTrue(0 < distance <= 15)
+            vendor.confirm()
+            self.assertTrue(controller.poll()["orbitDemoActive"])
+            self.assertEqual(len(vendor.calls), i + 1)
+            for pos in (s.position, s.actual_position):
+                pos[axis] += distance if velocity > 0 else -distance
+            peak = max(peak, s.position[4])
+            self.assertTrue(0 <= s.position[4] <= 70)
+            self.assertTrue(-360 <= s.position[5] <= 0)
+            status = controller.poll()
+            if not status["orbitDemoActive"]:
+                break
+        self.assertEqual(status["commandState"], "completed")
+        self.assertEqual((peak, s.position[4:6]), (70, [0, -360]))
+        controller.poll()
+        self.assertEqual(len(vendor.calls), i + 1)
+
+    def test_orbit_requires_exact_park_and_no_program_or_motion_arguments(self):
+        vendor, controller, payload = self.orbit_ready()
+        for patch in (
+            {"clearanceConfirmed": 1},
+            {"path": "file.ngc"},
+            {"velocity": 5},
+            {"parkedXYZ": [1, 2, -3.001]},
+            {"parkedXYZ": [1, 2, float("nan")]},
+            {"parkedXYZ": [True, 2, -3]},
+        ):
+            self.assertFalse(controller.dispatch("program.orbit-demo", {**payload, **patch}))
+        self.assertEqual(vendor.calls, [])
+
+    def test_orbit_fails_closed_without_ready_machine(self):
+        for condition in ("tool", "unhomed", "override", "angle", "limited", "busy", "joint"):
+            vendor, controller, payload = self.orbit_ready()
+            s = vendor.status
+            if condition == "tool":
+                s.tool_in_spindle = 1
+            elif condition == "unhomed":
+                s.homed[4] = 0
+            elif condition == "override":
+                s.joint[1]["override_limits"] = True
+            elif condition == "angle":
+                s.position[4] = 1
+            elif condition == "limited":
+                del vendor.ini_values["AXIS_C", "WRAPPED_ROTARY"]
+            elif condition == "busy":
+                s.inpos = False
+            else:
+                s.motion_mode = vendor.TRAJ_MODE_FREE
+            self.assertFalse(controller.dispatch("program.orbit-demo", payload), condition)
+            self.assertEqual(vendor.calls, [])
+
+    def test_orbit_cancels_all_remaining_steps_and_requests_stop(self):
+        for event in (
+            "drift",
+            "target",
+            "limit",
+            "spindle",
+            "other",
+            "lost",
+            "lease",
+            "stop",
+            "estop",
+        ):
+            vendor, controller, payload = self.orbit_ready()
+            self.assertTrue(controller.dispatch("program.orbit-demo", payload))
+            s = vendor.status
+            vendor.confirm()
+            if event == "drift":
+                s.actual_position[2] -= 0.1
+            elif event == "target":
+                s.position[0] += 1
+            elif event == "limit":
+                s.joint[1]["max_hard_limit"] = True
+            elif event == "spindle":
+                s.spindle[0]["speed"] = 500
+            elif event == "other":
+                s.echo_serial_number += 1
+            elif event == "lost":
+                vendor.available = False
+            elif event == "lease":
+                controller.stop_jog()
+            elif event == "stop":
+                self.assertTrue(controller.dispatch("program.stop", {}))
+            else:
+                s.estop = True
+            self.assertFalse(controller.poll()["orbitDemoActive"], event)
+            self.assertIn(("jog", (vendor.JOG_STOP, 0, 5)), vendor.calls, event)
+            vendor.available = True
+            vendor.confirm()
+            controller.poll()
+            increments = [a for m, a in vendor.calls if m == "jog" and a[0] == vendor.JOG_INCREMENT]
+            self.assertEqual(len(increments), 1, event)
+
     def test_wrapped_c_still_requires_manual_confirmation_after_xyz(self):
         vendor, controller = self.pending(self.wrapped_profile())
         status = controller.poll()

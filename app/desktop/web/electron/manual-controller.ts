@@ -68,6 +68,9 @@ export class ManualController {
   private starting = false
   private submittingHome = false
   private resetting = false
+  private openingModel = false
+  private demoLease = false
+  private checkModelLoad?: () => void
   private checkResetFeedback?: () => void
   private stopping?: Promise<void>
   private polling = false
@@ -86,6 +89,8 @@ export class ManualController {
   heartbeat() { if (!this.closed) this.heartbeatAt = this.now() }
   private fresh() { return !this.closed && this.focused() && this.now() - this.heartbeatAt < 350 }
   private emit() {
+    if (!this.state.orbitDemoActive) this.demoLease = false
+    this.checkModelLoad?.()
     this.checkResetFeedback?.()
     this.publish({ ...this.state })
   }
@@ -134,7 +139,15 @@ export class ManualController {
       ? '机床未提供唯一的轴与关节映射及速度限制' : '机床未提供可用轴和速度限制'
     const commandError = data.commandState === 'error' || data.commandState === 'unknown'
       ? String(data.commandMessage || '控制命令结果异常，请检查机床状态') : ''
+    const xyz = data.connected && data.motionMode === 'world' && Array.isArray(data.actualPosition)
+      ? data.actualPosition.slice(0, 3) : []
+    const parkedXYZ = xyz.length === 3 && xyz.every(Number.isFinite) ? xyz : null
     this.state = {
+      parkedXYZ, linearUnits: positive(data.linearUnits) ? data.linearUnits : null,
+      orbitDemoReady: data.connected && data.estop === false && data.powered === true
+        && !!parkedXYZ && positive(data.linearUnits) && !limitFault && capabilities['program.orbit-demo'] === true,
+      orbitDemoActive: data.connected && data.orbitDemoActive === true,
+      orbitDemoReason: typeof data.orbitDemoReason === 'string' ? data.orbitDemoReason : '',
       serviceConnected: true, connected: data.connected, limitFault, commissioningJog: data.commissioningJog === true,
       readings: machineReadings(data, capabilities),
       canJog: !reason && capabilities['jog.start'] === true && !this.held && !this.starting && !this.stopping,
@@ -150,6 +163,7 @@ export class ManualController {
       canConfirmManualHome: canFinish && capabilities['machine.manual-home-confirm'] === true,
       canCancelManualHome: canFinish && capabilities['machine.manual-home-cancel'] === true,
       programFile: data.connected && typeof data.file === 'string' ? data.file : null,
+      canLoadProgram: data.connected && capabilities['file.open'] === true,
       canStartCycle: data.connected && data.estop === false
         && (capabilities['program.home-and-run'] === true || capabilities['program.run-homed'] === true),
       canEstop: data.connected && capabilities['machine.estop'] === true,
@@ -172,6 +186,7 @@ export class ManualController {
 
   private disconnect(error: unknown) {
     this.generation++
+    this.demoLease = false
     this.held = false
     this.jogTarget = undefined
     this.sampledAt = -Infinity
@@ -194,9 +209,10 @@ export class ManualController {
     try {
       if (!this.transport.connected) await this.transport.connect()
       if (this.closed) { this.transport.close(); return }
-      const renew = this.held && this.fresh()
+      const renewing = () => this.held || (this.demoLease && this.state.orbitDemoActive)
+      const renew = renewing() && this.fresh()
       const result = await this.transport.request('session.status', { jog_lease: renew },
-        () => !this.closed && (!renew || (generation === this.generation && this.held && this.fresh())))
+        () => !this.closed && (!renew || (generation === this.generation && renewing() && this.fresh())))
       if (!this.closed) this.update(result)
     } catch (error) {
       if (!this.closed && (generation === this.generation || !this.transport.connected)) this.disconnect(error)
@@ -206,11 +222,14 @@ export class ManualController {
   // Runs independently of awaited socket requests and revokes unsent starts.
   watchdog() {
     if (this.closed) return
+    if (this.demoLease && (!this.fresh() || this.now() - this.sampledAt >= 500)) {
+      void this.stopDemo().catch(error => this.report(error))
+    }
     if ((this.held || this.starting) && (!this.fresh() || this.now() - this.sampledAt >= 500)) {
       void this.stop()
     }
     if (this.now() - this.sampledAt >= 500 && (this.state.canEstop || this.state.estop !== null || this.state.canJog || this.state.canHomeAll || this.state.readings || this.state.programFile !== null)) {
-      this.state = { ...this.state, limitFault: null, homeReason: '机床状态已过期', manualHomingAxes: [], canConfirmManualHome: false, canCancelManualHome: false, readings: null, activeAxes: null, axes: {}, programFile: null, canStartCycle: false, canJog: false, jogMode: null, canSetPower: false, powered: null, canHomeAll: false, canEstop: false, estop: null, reason: '机床状态已过期，等待更新' }
+      this.state = { ...this.state, orbitDemoReady: false, parkedXYZ: null, orbitDemoReason: '机床状态已过期', limitFault: null, homeReason: '机床状态已过期', manualHomingAxes: [], canConfirmManualHome: false, canCancelManualHome: false, readings: null, activeAxes: null, axes: {}, programFile: null, canLoadProgram: false, canStartCycle: false, canJog: false, jogMode: null, canSetPower: false, powered: null, canHomeAll: false, canEstop: false, estop: null, reason: '机床状态已过期，等待更新' }
       this.emit()
     }
   }
@@ -282,6 +301,7 @@ export class ManualController {
 
   stop(): Promise<void> {
     this.generation++
+    if (this.demoLease) void this.stopDemo().catch(error => this.report(error))
     const needsStop = this.held || this.starting
     this.held = false
     this.jogTarget = undefined
@@ -298,6 +318,7 @@ export class ManualController {
 
   async emergencyStop() {
     if (!this.transport.connected || !this.state.canEstop) throw new Error('控制服务未就绪，无法发送急停')
+    this.demoLease = false
     // Revocation is immediate; stopping and emergency-stop requests preserve socket ordering.
     void this.stop()
     try {
@@ -334,6 +355,7 @@ export class ManualController {
   }
 
   async loadProgram(path: string) {
+    if (this.openingModel) throw new Error('正在加载模型程序')
     // File selection returns from a native modal; the renderer heartbeat may have paused.
     const generation = this.generation
     const current = () => !this.closed && this.transport.connected && generation === this.generation
@@ -341,11 +363,74 @@ export class ManualController {
     this.accept(await this.transport.request('command.execute', { action: 'file.open', payload: { path } }, current))
   }
 
+  async startDemo(verify: () => Promise<void>, xyz: unknown, confirmed: unknown) {
+    if (confirmed !== true || !Array.isArray(xyz) || xyz.length !== 3 || !xyz.every(Number.isFinite)) {
+      throw new Error('请先确认空载条件及停放位置')
+    }
+    const generation = this.generation
+    const current = () => generation === this.generation && this.state.orbitDemoReady
+      && !this.state.orbitDemoActive && !this.held && this.fresh() && this.now() - this.sampledAt < 500
+      && this.state.parkedXYZ?.every((value, i) => value === xyz[i]) === true
+    if (this.openingModel || !current()) throw new Error('请重新核对机床位置与空载条件')
+    this.openingModel = true
+    try {
+      await verify()
+      await this.sendControl('program.orbit-demo', { clearanceConfirmed: true, parkedXYZ: xyz }, current)
+      this.demoLease = generation === this.generation && this.fresh() && this.state.orbitDemoActive
+    } finally { this.openingModel = false }
+  }
+
+  async stopDemo() {
+    this.demoLease = false
+    if (!this.state.orbitDemoActive) return
+    const active = () => this.transport.connected && this.state.orbitDemoActive
+    this.accept(await this.transport.request('command.execute', { action: 'program.stop', payload: {} }, active))
+  }
+
+  async startModel(resolveProgram: () => Promise<string>, confirmed: unknown) {
+    if (confirmed !== true || this.openingModel) throw new Error('请确认加工或等待上次请求完成')
+    const generation = this.generation
+    const deadline = this.now() + 10000
+    const current = () => generation === this.generation && this.transport.connected && this.fresh()
+      && this.now() < deadline && this.now() - this.sampledAt < 500 && this.state.connected
+      && this.state.estop === false && !this.state.limitFault && !this.state.manualHomingAxes.length
+      && !this.held && !this.starting && !this.stopping
+    this.openingModel = true
+    try {
+      const path = await resolveProgram()
+      await this.sendControl('file.open', { path }, () => current() && this.state.canLoadProgram)
+      // Acceptance only schedules program_open. Require a fresh, completed load of this exact file.
+      await new Promise<void>((resolve, reject) => {
+        this.checkModelLoad = () => {
+          if (!current()) reject(new Error('机床状态已变化或加载超时，已取消启动'))
+          else if (this.state.commandState === 'completed' && this.state.programFile === path) resolve()
+          else if (!['pending', 'sent'].includes(this.state.commandState)) {
+            reject(new Error(this.state.error || '未确认加载所选程序，已取消启动'))
+          }
+        }
+        this.checkModelLoad()
+      })
+      this.checkModelLoad = undefined
+      if (await resolveProgram() !== path || !current() || this.state.commandState !== 'completed'
+        || this.state.programFile !== path) throw new Error('加工程序或机床状态已变化，请重新确认')
+      if (!this.state.canStartCycle) throw new Error(this.state.homeReason || '当前方案不能启动，请检查机床状态及手动回零要求')
+      await this.runCycle(path, current)
+    } finally {
+      this.checkModelLoad = undefined
+      this.openingModel = false
+    }
+  }
+
   async startCycle(file: unknown) {
+    if (this.openingModel) throw new Error('正在加载模型程序')
+    return this.runCycle(file, () => true)
+  }
+
+  private async runCycle(file: unknown, current: () => boolean) {
     if (typeof file !== 'string' || !file) throw new Error('请先选择加工程序')
     const action = record(this.snapshot.capabilities)['program.run-homed'] === true ? 'program.run-homed' : 'program.home-and-run'
     await this.sendControl(action, { file },
-      () => this.state.canStartCycle && this.state.programFile === file && record(this.snapshot.capabilities)[action] === true)
+      () => current() && this.state.canStartCycle && this.state.programFile === file && record(this.snapshot.capabilities)[action] === true)
   }
 
   async homeAll(confirmed: unknown) {
@@ -424,7 +509,7 @@ export class ManualController {
     })
   }
 
-  private async sendControl(action: 'limit.acknowledge' | 'program.stop' | 'program.resume' | 'machine.manual-home-confirm' | 'machine.manual-home-cancel' | 'machine.estop' | 'machine.power' | 'machine.power-and-home' | 'program.home-and-run' | 'program.run-homed' | 'coolant.flood' | 'override.feed' | 'spindle.forward' | 'spindle.reverse' | 'spindle.stop', payload: Record<string, unknown>, allowed: () => boolean) {
+  private async sendControl(action: 'program.orbit-demo' | 'file.open' | 'limit.acknowledge' | 'program.stop' | 'program.resume' | 'machine.manual-home-confirm' | 'machine.manual-home-cancel' | 'machine.estop' | 'machine.power' | 'machine.power-and-home' | 'program.home-and-run' | 'program.run-homed' | 'coolant.flood' | 'override.feed' | 'spindle.forward' | 'spindle.reverse' | 'spindle.stop', payload: Record<string, unknown>, allowed: () => boolean) {
     const generation = this.generation
     const current = () => this.transport.connected && this.fresh() && this.now() - this.sampledAt < 500
       && (action === 'spindle.stop' || (generation === this.generation && !this.held)) && allowed()
@@ -439,6 +524,7 @@ export class ManualController {
 
   close() {
     this.closed = true
+    this.checkModelLoad?.()
     this.checkResetFeedback?.()
     this.generation++
     this.held = false

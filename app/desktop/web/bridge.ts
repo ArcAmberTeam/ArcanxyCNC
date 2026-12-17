@@ -138,6 +138,12 @@ export interface ControlState {
   canConfirmManualHome: boolean
   canCancelManualHome: boolean
   programFile: string | null
+  orbitDemoActive: boolean
+  orbitDemoReady: boolean
+  orbitDemoReason: string
+  parkedXYZ: readonly number[] | null
+  linearUnits: number | null
+  canLoadProgram: boolean
   canStartCycle: boolean
   canEstop: boolean
   estop: boolean | null
@@ -162,6 +168,9 @@ export interface ControlBridge {
   startJog(request: JogRequest): Promise<void>
   stopJog(): void
   chooseProgram(): Promise<void>
+  startDemo(revision: string, xyz: readonly number[], confirmed: true): Promise<void>
+  stopDemo(): Promise<void>
+  startModel(name: string, revision: string, confirmed: true): Promise<void>
   startCycle(file: string): Promise<void>
   emergencyStop(): Promise<void>
   resetEmergencyStop(confirmed: true): Promise<void>
@@ -172,6 +181,27 @@ export function offlineState(reason: string): ControlState {
   return {
     serviceConnected: false, connected: false, canJog: false, jogMode: null, canSetPower: false, powered: null, canHomeAll: false, homeReason: reason, canEstop: false, estop: null,
     limitFault: null, commissioningJog: false, manualHomingAxes: [], canConfirmManualHome: false, canCancelManualHome: false,
-    programFile: null, canStartCycle: false, jogging: false, axes: {}, activeAxes: null, readings: null, reason, error: '', commandState: 'disconnected',
+    orbitDemoActive: false, orbitDemoReady: false, orbitDemoReason: reason, parkedXYZ: null, linearUnits: null,
+    programFile: null, canLoadProgram: false, canStartCycle: false, jogging: false, axes: {}, activeAxes: null, readings: null, reason, error: '', commandState: 'disconnected',
   }
+}
+
+export interface ModelEntry {
+  name: string
+  revision: string
+  modified: number
+  models: string[]
+  orbit?: boolean
+  cover?: string
+  program?: string
+  issue: string
+}
+
+export interface ModelLibraryBridge {
+  list(): Promise<{ directory: string; entries: ModelEntry[] }>
+  read(name: string, revision: string, file: string): Promise<ArrayBuffer>
+}
+
+declare global {
+  interface Window { cncModels?: ModelLibraryBridge }
 }

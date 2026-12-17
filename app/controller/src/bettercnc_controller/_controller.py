@@ -10,6 +10,7 @@ from dataclasses import dataclass
 
 from bettercnc_error_records import report
 
+from . import _orbit
 from ._config import AXES, SYSTEMS, Configuration
 from ._files import atomic_write, confined_path, tool_table
 from ._hal_feedback import HalFeedback
@@ -30,6 +31,7 @@ class _Step:
     active_result: bool = False
     phase: str | None = None
     required_file: str | None = None
+    orbit: _orbit.Segment | None = None
 
 
 # --------#
@@ -73,6 +75,9 @@ class Controller:
         return getattr(self._module, name)
 
     def _result(self, state, message):
+        if state in ("error", "unknown") and self._orbit_active():
+            if not self._cancel_orbit():
+                state, message = "unknown", "演示停止未确认，请现场急停检查"
         if state in ("error", "unknown"):
             report("controller", "command_" + state, message, self._error_context)
         if (
@@ -156,7 +161,10 @@ class Controller:
                 self._limit = None
 
     def _publish(self):
+        orbit_reason = self._orbit_reason()
         self._snapshot.update(
+            orbitDemoReason=orbit_reason,
+            orbitDemoActive=self._orbit_active(),
             limitFault=self._limit_info(),
             manualHomingAxes=list(self._manual_pending),
             camJob=deepcopy(self._cam_job),
@@ -166,6 +174,67 @@ class Controller:
             capabilities=self._capabilities(),
             homeAllUnavailableReason=self._home_all_unavailable_reason(),
         )
+        self._snapshot["capabilities"][_orbit.ACTION] = not orbit_reason
+
+    def _orbit_active(self):
+        return bool(self._steps and self._steps[0].orbit is not None)
+
+    def _cancel_orbit(self):
+        # Cancel the entire sequence before best-effort stop, including a lost send receipt.
+        segment = self._steps[0].orbit
+        self._steps.clear()
+        self._jogs.discard((0, segment.index))
+        try:
+            self._command.jog(self._constant("JOG_STOP"), 0, segment.index)
+        except Exception:
+            return False
+        return True
+
+    def _orbit_reason(self, moving=None):
+        s = self._snapshot
+        if self._closed or not s["connected"]:
+            return "控制器未连接"
+        if self._limit or not self._switches_clear() or self._manual_pending:
+            return "请检查限位、驱动报警和手动回零状态"
+        if self._cam_job and self._cam_job["state"] in ACTIVE:
+            return "存在 CAM 作业"
+        reason = _orbit.reason(s, self._config, self._stat, self._module)
+        if reason:
+            return reason
+        if moving is not None:
+            return moving.check(s, True)
+        if self._steps or self._jogs or s["busy"] or s["velocity"] != 0:
+            return "请等待机床和命令空闲"
+        if self._stat.state != self._constant("RCS_DONE"):
+            return "请检查上条机床命令状态"
+        for key in ("actualPosition", "commandedPosition"):
+            if any(abs(s[key][i]) > _orbit.ANGLE_TOL for i in (4, 5)):
+                return "演示起点要求 B、C 机床坐标均为 0°"
+        return ""
+
+    def _orbit_plan(self, payload):
+        park = _orbit.verified_park(payload)
+        reason = self._orbit_reason()
+        self._require(not reason, reason)
+        self._require(
+            tuple(self._snapshot["actualPosition"][:3]) == park, "请重新核对 XYZ 机床坐标"
+        )
+        steps = []
+        for move in _orbit.segments(park):
+            if not steps:
+                reason = move.check(self._snapshot, False)
+                self._require(not reason, reason)
+            step = self._step(
+                "jog",
+                self._constant("JOG_INCREMENT"),
+                0,
+                move.index,
+                guard="camReady",
+                expected=lambda move=move: move.finished(self._snapshot),
+            )
+            step.orbit = move
+            steps.append(step)
+        return steps
 
     def _home_all_unavailable_reason(self):
         if self._capabilities()["machine.home-all"]:
@@ -185,6 +254,10 @@ class Controller:
         return "回零不可用：HOME_SEQUENCE 或轴配置无效"
 
     def _disconnect(self, message):
+        if self._orbit_active():
+            self._cancel_orbit()
+            self._command_state = "unknown"
+            self._command_message = "演示连接中断，请现场确认已停止"
         if self._snapshot.get("connected") or self._snapshot.get("message") != message:
             report("controller", "connection_lost", message, self._error_context)
         if self._cam_job and self._cam_job["state"] in ACTIVE:
@@ -271,6 +344,13 @@ class Controller:
                 if is_error and self._steps:
                     self._result("error", str(message))
             cam_active = self._cam_job and self._cam_job["state"] in ACTIVE
+            if self._orbit_active():
+                current = self._steps[0]
+                reason = self._orbit_reason(current.orbit)
+                if reason:
+                    self._result("error", reason)
+                elif self._clock() - current.sent_at > 10:
+                    self._result("unknown", "演示转位超时，取消剩余动作")
             if self._steps and (
                 cam_active
                 or self._action
@@ -449,6 +529,8 @@ class Controller:
                 confirmed = step.expected is None or step.expected()
                 done = self._stat.state == self._constant("RCS_DONE")
                 if confirmed and (done or step.active_result):
+                    if step.orbit is not None:
+                        self._jogs.discard((0, step.orbit.index))
                     if step.method == "abort":
                         self._jogs.clear()
                     elif step.method == "jog" and step.args[0] == self._constant("JOG_STOP"):
@@ -475,6 +557,16 @@ class Controller:
             step = self._steps[0]
         try:
             self._guard(step.guard)
+            if step.orbit is not None:
+                move = step.orbit
+                reason = self._orbit_reason(move) or move.check(self._snapshot, False)
+                self._require(not reason, reason)
+                self._require(self._snapshot["velocity"] == 0, "转台尚未停稳")
+                delta = move.end[move.index - 4] - self._snapshot["commandedPosition"][move.index]
+                self._require(
+                    0 < abs(delta) <= _orbit.MAX_INCREMENT + _orbit.ANGLE_TOL, "演示转角超出范围"
+                )
+                step.args += (math.copysign(_orbit.SPEED, delta), abs(delta))
             if step.required_file is not None:
                 self._require(self._snapshot["file"] == step.required_file, "加工程序已变化")
                 if step.method == "auto":
@@ -582,6 +674,8 @@ class Controller:
             if self._steps and not emergency:
                 raise ValueError("上一条命令尚未确认")
             if emergency:
+                if self._orbit_active():
+                    self._cancel_orbit()
                 if self._cam_job and self._cam_job["state"] in ACTIVE:
                     self._update_cam(
                         self._cam_job,
@@ -891,6 +985,8 @@ class Controller:
 
     def _plan(self, action, payload):
         s, config = self._snapshot, self._config
+        if action == _orbit.ACTION:
+            return self._orbit_plan(payload)
         if self._limit:
             info = self._limit_info()
             if action == "jog.start" and info["canRetreat"] and payload == {"limitId": info["id"]}:
@@ -1389,6 +1485,8 @@ class Controller:
 
     def stop_jog(self):
         """Cancel unsent starts and stop every jog owned by this controller."""
+        if self._orbit_active():
+            self._steps.clear()
         had_pending = bool(
             self._steps and self._action in ("jog.start", "machine.jog-plus", "machine.jog-minus")
         )

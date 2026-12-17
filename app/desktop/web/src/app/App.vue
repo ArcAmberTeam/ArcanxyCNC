@@ -11,7 +11,7 @@ import { loadSystemInfo } from '../connection/system-info'
 import { useTouchMode } from './useTouchMode'
 
 const forceTouch = useTouchMode()
-const { state, error, start, stop, chooseProgram, startCycle, emergencyStop, resetEmergencyStop, setMachineControl, setSpindle, homeAll, handleLimit, finishManualHome, submittingHome, axisProfiles } = useControllerConnection()
+const { state, error, start, stop, chooseProgram, startDemo, stopDemo, startModel, startCycle, emergencyStop, resetEmergencyStop, setMachineControl, setSpindle, homeAll, handleLimit, finishManualHome, submittingHome, axisProfiles } = useControllerConnection()
 const message = ref('')
 const showMessage = ref(false)
 const confirmReset = ref(false)
@@ -22,6 +22,8 @@ const sendingStart = ref(false)
 const applicationVersion = __ARCNOS_VERSION__
 const adminSudo = window.cncAdminSudo
 const terminal = window.cncTerminal
+const modelLibrary = window.cncModels
+const ModelLibraryPanel = defineAsyncComponent(() => import('../features/models').then(module => module.ModelLibraryPanel))
 const TerminalPanel = defineAsyncComponent(() => import('../features/terminal').then(module => module.TerminalPanel))
 const terminalKey = 'betterlinuxcnc.terminal.enabled'
 const terminalEnabled = ref(false)
@@ -80,9 +82,10 @@ async function confirmEmergencyStopReset() {
 </script>
 
 <template>
-  <WorkspacePage v-slot="{ activeSection }" :terminal-enabled="terminalEnabled" :start-disabled="sendingStart || (!!state.programFile && !state.canStartCycle)"
+  <WorkspacePage v-slot="{ activeSection }" :demo-active="state.orbitDemoActive" @stop-demo="stopDemo().catch(showError)" :terminal-enabled="terminalEnabled" :start-disabled="sendingStart || (!!state.programFile && !state.canStartCycle)"
     :can-estop="state.canEstop" :estop="state.estop" :reset-pending="resetPending" @start-cycle="launchCycle" @set-emergency-stop="requestEmergencyStop" @section-change="stop">
     <PreviewPanel v-if="activeSection === 'preview'" :file="state.programFile" />
+    <ModelLibraryPanel v-else-if="activeSection === 'models'" :library="modelLibrary" :state="state" :start-model="startModel" :start-demo="startDemo" @cancel="stop" />
     <ManualControlPanel v-else-if="activeSection === 'control'" :state="state" :error="error" :profiles="axisProfiles" :submitting-home="submittingHome"
       @home="homeAll" @start="start" @stop="stop" @power="setMachineControl('power', $event)" @spindle="setSpindle" @flood="setMachineControl('flood', $event)" @feed="setMachineControl('feed', $event)" />
     <SettingsPanel v-else-if="activeSection === 'settings'" v-model:force-touch="forceTouch" :version="applicationVersion" :load-info="loadSystemInfo" :admin-sudo="adminSudo" :terminal-enabled="terminalEnabled" @update:terminal-enabled="setTerminalEnabled" />

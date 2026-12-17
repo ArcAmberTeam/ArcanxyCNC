@@ -3,6 +3,7 @@ import { dirname, join } from 'node:path'
 import { fileURLToPath, pathToFileURL } from 'node:url'
 import { performance } from 'node:perf_hooks'
 import { ControllerSession } from './session.js'
+import { ModelLibrary } from './model-library.js'
 import { ManualController } from './manual-controller.js'
 import { MaintenanceTerminal } from './maintenance-terminal.js'
 import { getSystemInfo } from './system-info.js'
@@ -78,7 +79,17 @@ app.whenReady().then(async () => {
   ipcMain.on('terminal:consumed', (event, id, length) => { if (trustedSender(event)) terminal.consumed(id, length) })
   ipcMain.on('terminal:close', (event, id) => { if (trustedSender(event)) terminal.close(id) })
   ipcMain.handle('system:info', event => { authorize(event); return getSystemInfo() })
-  if (!desktopPreview) registerMachineHandlers()
+  const models = new ModelLibrary(join(app.isPackaged && !desktopPreview
+    ? '/var/lib/betterlinuxcnc/programs' : app.getPath('userData'), '3dlist'))
+  const examples = app.isPackaged ? join(process.resourcesPath, '3dlist') : join(app.getAppPath(), '../../../3dlist')
+  // A library failure must never prevent access to the machine controls.
+  const ready = models.initialize(examples).catch(error => console.error('Model library initialization failed', error))
+  ipcMain.handle('models:list', async event => { authorize(event); await ready; return models.list() })
+  ipcMain.handle('models:read', (event, name, revision, file) => {
+    authorize(event)
+    return models.read(name, revision, file)
+  })
+  if (!desktopPreview) registerMachineHandlers(models)
   window = new BrowserWindow({
     width: 1024, height: 632, minWidth: 760, minHeight: 600, backgroundColor: '#f5f5f7',
     title: desktopPreview ? 'BetterLinuxCNC · 离线预览' : 'BetterLinuxCNC', autoHideMenuBar: true,
@@ -116,7 +127,16 @@ app.whenReady().then(async () => {
   if (process.argv.includes('--smoke-test')) setTimeout(() => app.quit(), 1500)
 }).catch(error => { console.error(error); app.exit(1) })
 
-function registerMachineHandlers() {
+function registerMachineHandlers(models: ModelLibrary) {
+  ipcMain.handle('control:demo', (event, revision, xyz, confirmed) => {
+    authorize(event)
+    return controller.startDemo(() => models.verifyDemo(revision), xyz, confirmed)
+  })
+  ipcMain.handle('control:demo-stop', event => { authorize(event); return controller.stopDemo() })
+  ipcMain.handle('control:model', (event, name, revision, confirmed: unknown) => {
+    authorize(event)
+    return controller.startModel(() => models.programPath(name, revision), confirmed)
+  })
   ipcMain.handle('maintenance-account:status', event => { authorize(event); return maintenanceStatus() })
   ipcMain.handle('maintenance-account:set', (event, enabled: unknown, password: unknown) => {
     authorize(event)

@@ -29,6 +29,20 @@ export function useControllerConnection() {
     if (!bridge) throw new Error('请在机床桌面端选择加工程序')
     await bridge.chooseProgram()
   }
+  async function startDemo(revision: string, xyz: readonly number[], confirmed: true) {
+    if (!bridge) throw new Error('控制服务未连接')
+    bridge.heartbeat()
+    await bridge.startDemo(revision, [...xyz], confirmed)
+  }
+  async function stopDemo() {
+    if (!bridge) throw new Error('控制服务未连接')
+    await bridge.stopDemo()
+  }
+  async function startModel(name: string, revision: string, confirmed: true) {
+    if (!bridge) throw new Error('控制服务未连接')
+    bridge.heartbeat()
+    await bridge.startModel(name, revision, confirmed)
+  }
   async function startCycle() {
     if (!bridge || state.value.programFile === '') throw new Error('请先选择加工程序')
     if (!state.value.programFile) throw new Error('机床状态未知，请检查控制服务连接')
@@ -107,6 +121,6 @@ export function useControllerConnection() {
     window.removeEventListener('pagehide', stop)
     document.removeEventListener('visibilitychange', hidden)
   })
-  return { state: readonly(state), error: readonly(error), start, stop, chooseProgram, startCycle, emergencyStop, resetEmergencyStop,
+  return { state: readonly(state), error: readonly(error), start, stop, chooseProgram, startDemo, stopDemo, startModel, startCycle, emergencyStop, resetEmergencyStop,
     setMachineControl, setSpindle, homeAll, handleLimit, finishManualHome, submittingHome: readonly(submittingHome), axisProfiles: window.cncAxisProfiles }
 }
