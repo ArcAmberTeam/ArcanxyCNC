@@ -57,14 +57,23 @@ function jogLabel(axis: JogAxis) {
   const entry = props.state.axes[axis]
   if (!entry?.jogTarget) return ''
   const actual = Math.min(entry.maxFeed / 60, entry.jogTarget)
-  const reason = props.state.commissioningJog ? '调试限速' : '轴限速'
-  return actual < entry.jogTarget ? `目标 ${entry.jogTarget} · ${reason} ${actual} mm/s` : `${actual} mm/s`
+  const unit = entry.unit === 'deg' ? '°/s' : 'mm/s'
+  const reason = props.state.commissioningJog ? '调试限速' : props.state.jogMode === 'joint' ? '关节限速' : '轴限速'
+  return actual < entry.jogTarget ? `目标 ${entry.jogTarget} · ${reason} ${actual} ${unit}` : `${actual} ${unit}`
+}
+function groupLabel(first: JogAxis, second?: JogAxis) {
+  const label = jogLabel(first)
+  if (!second || label === jogLabel(second)) return label
+  return [first, second].map(axis => jogLabel(axis) && `${axis} ${jogLabel(axis)}`).filter(Boolean).join(' / ')
 }
 const linearFeed = 900
 const rotaryFeed = 30
 function start(axis: JogAxis, direction: JogDirection) {
-  const limit = props.state.axes[axis]?.maxFeed
-  if (limit && limit > 0) emit('start', { axis, direction, feedRate: Math.min(limit, 'ABC'.includes(axis) ? rotaryFeed : (props.state.axes[axis]?.jogTarget ?? linearFeed / 60) * 60) })
+  const entry = props.state.axes[axis]
+  if (!entry || !(entry.maxFeed > 0)) return
+  const fallback = 'ABC'.includes(axis) ? rotaryFeed : linearFeed
+  const requested = entry.jogTarget ? entry.jogTarget * 60 : fallback
+  emit('start', { axis, direction, feedRate: Math.min(entry.maxFeed, requested) })
 }
 onUnmounted(() => emit('stop'))
 </script>
@@ -136,7 +145,7 @@ onUnmounted(() => emit('stop'))
       </div>
       <div v-else class="axis-modules" :class="{ 'linear-only': !rotaryPads.length }">
         <section v-if="xy.length" class="axis-module" aria-labelledby="xy-title">
-          <div class="text-center"><h2 id="xy-title">{{ xy.join('') }}</h2><small>{{ jogLabel(xy[0]) }}</small></div>
+          <div class="text-center"><h2 id="xy-title">{{ xy.join('') }}</h2><small>{{ groupLabel(xy[0], xy[1]) }}</small></div>
           <AxisJogPad :label="xy.join('')" :vertical-axis="xy.includes('X') ? 'X' : 'Y'" :horizontal-axis="xy.length === 2 ? 'Y' : undefined" :state="state" @start="start" @stop="emit('stop')" />
         </section>
 
@@ -146,7 +155,7 @@ onUnmounted(() => emit('stop'))
         </section>
 
         <section v-for="pad in rotaryPads" :key="pad.label" class="axis-module" :aria-label="pad.label + ' 旋转控制'">
-          <h2>{{ pad.label }}</h2>
+          <div class="text-center"><h2>{{ pad.label }}</h2><small>{{ groupLabel(pad.vertical, pad.horizontal) }}</small></div>
           <AxisJogPad :label="pad.label" :vertical-axis="pad.vertical" :horizontal-axis="pad.horizontal" :state="state" @start="start" @stop="emit('stop')" />
         </section>
       </div>
@@ -235,6 +244,13 @@ onUnmounted(() => emit('stop'))
 .control-error, .control-reason { flex-basis: 100%; font-size: 12px; }
 .control-error { color: var(--destructive); }
 .control-reason { color: var(--muted-foreground); }
+
+@media (min-width: 801px) and (max-height: 660px) {
+  .control-header { padding: 6px 24px 12px; }
+  .axis-modules { padding: 16px 20px; }
+  .axis-module { gap: 18px; }
+  .jog-settings { padding: 12px 24px; }
+}
 
 @media (max-width: 800px) {
   .axis-modules { grid-template-columns: 1fr; padding: 32px 24px; gap: 28px; }

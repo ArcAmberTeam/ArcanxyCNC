@@ -565,6 +565,23 @@ class LimitFaultTests(unittest.TestCase):
         vendor.ini_values["BETTERCNC_JOG", "Z_MM_S"] = "5"
         return vendor, Controller(module=vendor)
 
+    def test_rotary_feed_requires_homed_world_mode_and_keeps_joint_jog_slow(self):
+        for joint, axis in [(3, "B"), (4, "C")]:
+            vendor, controller = self.ready()
+            vendor.ini_values["BETTERCNC_JOG", axis + "_DEG_S"] = "5"
+            for key in (f"JOINT_{joint}", "AXIS_" + axis):
+                vendor.ini_values[key, "MAX_VELOCITY"] = "5"
+            self.assertEqual(controller.poll()["jogTargets"][axis], 5)
+            payload = {"axis": axis, "direction": 1, "velocity": 5}
+            self.assertFalse(controller.dispatch("jog.start", payload))
+            self.assertFalse(controller.dispatch("jog.start", {**payload, "axis": joint}))
+            vendor.status.motion_mode = vendor.TRAJ_MODE_TELEOP
+            vendor.status.homed[joint] = 0
+            self.assertFalse(controller.dispatch("jog.start", payload))
+            vendor.status.homed[joint] = 1
+            self.assertTrue(controller.dispatch("jog.start", payload))
+            self.assertEqual(vendor.calls, [("jog", (vendor.JOG_CONTINUOUS, 0, joint + 1, 5))])
+
     def test_held_switch_on_startup_can_only_be_acknowledged(self):
         vendor, controller = self.ready()
         vendor.status.joint[1]["max_hard_limit"] = True

@@ -113,6 +113,15 @@ impl Settings {
                     "寻零、退让速度超出轴上限",
                 )?;
             }
+            // Preserve the angular target before the commissioning cap replaces MAX_VELOCITY.
+            if index >= 3 && speed > 0.5 && self.launcher.profiles[&5].jog_mm_s.is_some() {
+                *text = ini::set(
+                    text,
+                    "BETTERCNC_JOG",
+                    &format!("{axis}_DEG_S"),
+                    &speed.min(5.0).to_string(),
+                )?;
+            }
             let effective = if jog { speed.min(0.5) } else { speed };
             if index < 3 {
                 linear = linear.max(effective);

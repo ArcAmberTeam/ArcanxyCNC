@@ -187,7 +187,7 @@ pub(crate) fn fields(name: &str, installed: bool) -> Vec<Hint> {
                 "max" if rotary => "软限位上限 · °",
                 "min" => "软限位下限 · mm",
                 "max" => "软限位上限 · mm",
-                "maxFeed" if rotary => "最大速度 · °/min，大于零",
+                "maxFeed" if rotary => "轴上限 · °/min，已回零普通点动最高 300，手动回零最高 30",
                 "maxFeed" => "最大速度 · mm/min，大于零",
                 "acceleration" if rotary => "最大加速度 · °/s²，大于零",
                 "acceleration" => "最大加速度 · mm/s²，大于零",

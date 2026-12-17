@@ -22,6 +22,10 @@ async function connect(page: Page, axes = ['X', 'Y', 'Z', 'B', 'C'], overview = 
     }
     Object.assign(window, {
       controlTestCalls: calls,
+      setRotaryTargets: () => {
+        for (const axis of ['B', 'C']) Object.assign(state.axes[axis], { jogTarget: 5, maxFeed: 300 })
+        publish(false)
+      },
       showManualHome: () => {
         Object.assign(state, { manualHomingAxes: ['B', 'C'], jogMode: 'joint', canConfirmManualHome: true, canCancelManualHome: true })
         publish(false)
@@ -53,6 +57,19 @@ async function connect(page: Page, axes = ['X', 'Y', 'Z', 'B', 'C'], overview = 
   await page.getByRole('button', { name: '控制', exact: true }).click()
   if (!overview) await page.getByRole('button', { name: /^移动控制/ }).click()
 }
+
+test('configured rotary jogging is distinct from manual alignment speed', async ({ page }) => {
+  await connect(page)
+  await page.evaluate(() => (window as unknown as { setRotaryTargets(): void }).setRotaryTargets())
+  await expect(page.getByText('5 °/s', { exact: true })).toBeVisible()
+  for (const axis of ['B', 'C']) {
+    await page.getByRole('button', { name: axis + ' 轴正向' }).focus()
+    await page.keyboard.down('Space')
+    await page.keyboard.up('Space')
+    const calls = await page.evaluate(() => (window as unknown as { controlTestCalls: unknown[] }).controlTestCalls)
+    expect(calls.slice(-2)).toEqual([{ axis, direction: 1, feedRate: 300 }, 'stop'])
+  }
+})
 
 for (const feedLimit of [30, 600, 900, 1200]) {
   test(`linear jogging requests 900 mm/min within the ${feedLimit} mm/min machine limit`, async ({ page }) => {

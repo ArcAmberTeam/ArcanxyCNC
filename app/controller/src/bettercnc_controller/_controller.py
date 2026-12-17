@@ -1137,8 +1137,15 @@ class Controller:
                     )
                     index = joints[0]
                 limit = config.joint_limits.get(index)
-            if limit and axis in config.jog_targets:
-                limit = min(limit, config.jog_targets[axis])
+            selected = axis
+            if explicit_joint and config.z_first:
+                selected = next(
+                    (a for a, joints in config.joint_map.items() if joints == [index]), None
+                )
+            if limit and selected in config.jog_targets:
+                limit = min(limit, config.jog_targets[selected])
+                if not world or self._manual_pending:
+                    limit = min(limit, 0.5)
             self._error_context["limit"] = limit
             self._require(limit is not None and limit > 0, "INI 缺少所选轴或 joint 的最大速度")
             velocity = self._number(payload.get("velocity"), "点动速度 (机床单位/秒)", 0, limit)

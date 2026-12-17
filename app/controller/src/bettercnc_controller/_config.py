@@ -91,6 +91,12 @@ class Configuration:
                     if not 0 < target <= (5 if axis == "Z" else 15):
                         raise ValueError("点动目标超出范围")
                     self.jog_targets[axis] = target
+            for axis in "BC":
+                target = self.number("BETTERCNC_JOG", axis + "_DEG_S")
+                if target is not None:
+                    if not 0 < target <= 5:
+                        raise ValueError("旋转轴点动目标超出范围")
+                    self.jog_targets[axis] = target
         if self.commissioning_jog and not self._valid_jog_profile():
             raise ValueError("低速点动配置未通过安全校验")
         self.dedicated_homing = (

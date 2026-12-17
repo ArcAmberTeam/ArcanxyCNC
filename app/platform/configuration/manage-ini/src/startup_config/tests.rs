@@ -476,6 +476,22 @@ fn live_profile_is_gated_and_wires_each_step_generator_once() {
         crate::ini::get(&output.ini, "BETTERCNC_JOG", "Z_MM_S"),
         Some("5")
     );
+    for axis in ["B", "C"] {
+        settings
+            .change(5, changes(&[(&format!("{axis}.maxFeed"), "300")]))
+            .unwrap();
+    }
+    let output = settings.render(5).unwrap();
+    for (axis, joint) in [("B", "JOINT_3"), ("C", "JOINT_4")] {
+        assert_eq!(
+            crate::ini::get(&output.ini, "BETTERCNC_JOG", &format!("{axis}_DEG_S")),
+            Some("5")
+        );
+        assert_eq!(
+            crate::ini::get(&output.ini, joint, "MAX_VELOCITY"),
+            Some("0.5")
+        );
+    }
     let jog_ini = output.ini;
     settings.launcher.mode = "ready".into();
     assert!(settings.render(5).is_err());
@@ -485,6 +501,12 @@ fn live_profile_is_gated_and_wires_each_step_generator_once() {
     v.homing_speeds = true;
     let output = settings.render(5).unwrap();
     assert!(output.hal.contains("motion.homing-inhibit false"));
+    for joint in ["JOINT_3", "JOINT_4"] {
+        assert_eq!(
+            crate::ini::get(&output.ini, joint, "MAX_VELOCITY"),
+            Some("5")
+        );
+    }
     for (mode, ini) in [("jog", &jog_ini), ("ready", &output.ini)] {
         for i in 0..5 {
             let value = crate::ini::get(ini, &format!("JOINT_{i}"), "VOLATILE_HOME").unwrap();

@@ -105,7 +105,8 @@ export class ManualController {
       const name = jogAxes.find(name => name === axis.name)
       if (name && axis.maxFeed !== null && (data.motionMode !== 'joint' || mappedJoint(data, name) !== undefined)) {
         const target = data.jogTargets && record(data.jogTargets)[name]
-        axes[name] = { maxFeed: axis.maxFeed, unit: axis.unit, ...(positive(target) ? { jogTarget: target } : {}) }
+        const maxFeed = positive(target) && data.motionMode !== 'world' ? Math.min(30, axis.maxFeed) : axis.maxFeed
+        axes[name] = { maxFeed, unit: axis.unit, ...(positive(target) ? { jogTarget: target } : {}) }
       }
     }
     const manual: JogAxis[] = []
