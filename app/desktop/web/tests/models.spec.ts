@@ -76,3 +76,78 @@ test('gallery previews 3MF and requires an explicit confirmation for the selecte
   await card('确认并启动加工').click()
   await expect.poll(calls).toEqual([['外壳', '1', true]])
 })
+
+test('Orbit fixture needs separate onsite homing and path approvals with live position feedback', async ({ page }) => {
+  await page.addInitScript(() => {
+    const calls: unknown[] = []
+    let notify: (state: unknown) => void
+    const state = {
+      connected: true, estop: false, canEstop: true, canHomeAll: true, orbitDemoFixture: true,
+      orbitDemoReady: false, orbitDemoReason: '等待五轴回零', axes: {}, linearUnits: 1,
+    }
+    const update = (changes: object) => notify({ ...Object.assign(state, changes) })
+    Object.assign(window, {
+      calls, update,
+      cncModels: {
+        list: async () => ({ directory: '3dlist', entries: [{
+          name: '01 Orbit 50', revision: 'rev', modified: 1720000000000, models: ['part.stl'], orbit: true,
+        }] }),
+        read: async () => new TextEncoder().encode('solid part\nfacet normal 0 0 1\nouter loop\nvertex 0 0 0\nvertex 2 0 0\nvertex 0 2 0\nendloop\nendfacet\nendsolid part\n').buffer,
+      },
+      cncControl: {
+        getState: async () => ({ ...state }), heartbeat() {}, stopJog() {},
+        onState(callback: typeof notify) { notify = callback; return () => {} },
+        homeAll: async (...args: unknown[]) => {
+          calls.push(['home', ...args])
+          update({ canHomeAll: false, manualHomingAxes: ['B', 'C'], canConfirmManualHome: true })
+        },
+        finishManualHome: async (decision: string) => {
+          calls.push([decision])
+          update({ manualHomingAxes: [], parkedXYZ: [0, 0, 0], parkedBC: [0, 0], orbitDemoReady: true, orbitDemoReason: '' })
+        },
+        startDemo: async (...args: unknown[]) => {
+          calls.push(['demo', ...args])
+          update({ orbitDemoActive: true, orbitDemoReady: false })
+        },
+        stopDemo: async () => { calls.push(['stop']) },
+      },
+    })
+  })
+  const calls = () => page.evaluate(() => (window as unknown as { calls: unknown[] }).calls)
+  const button = (name: string) => page.getByRole('button', { name, exact: true })
+  const dialog = page.getByRole('dialog')
+  const update = (patch: object) => page.evaluate(value => (window as unknown as { update(value: object): void }).update(value), patch)
+  await page.goto('/')
+  await button('模型').click()
+  await button('01 Orbit 50').click()
+  await expect(page.getByText(/等待五轴回零/)).toBeVisible()
+  await button('演示加工').click()
+  await expect(dialog).toContainText('Z 轴正向回零')
+  await button('取消').click()
+  await button('演示加工').click()
+  await update({ estop: true })
+  await expect(dialog).toHaveCount(0)
+  await expect(button('演示加工')).toBeDisabled()
+  await update({ estop: false })
+  expect(await calls()).toEqual([])
+  await button('演示加工').click()
+  await button('确认使能并回零').click()
+  await expect(dialog).toContainText('手动回零轴')
+  await button('确认').click()
+  await button('开始演示加工').click()
+  await expect(dialog).toContainText('X 180 → Y 125 → Z −15')
+  await expect(dialog).toContainText('塑料假刀')
+  await page.evaluate(() => window.dispatchEvent(new Event('blur')))
+  await expect(dialog).toHaveCount(0)
+  await button('开始演示加工').click()
+  await update({ parkedBC: [0, 0.001] })
+  await expect(dialog).toHaveCount(0)
+  const prior = [['home', true, 'rev'], ['confirm']]
+  expect(await calls()).toEqual(prior)
+  await update({ parkedBC: [0, 0] })
+  await button('开始演示加工').click()
+  await button('确认并启动演示加工').click()
+  await button('停止演示').click()
+  expect(await calls()).toEqual([...prior, ['demo', 'rev', [0, 0, 0], true,
+    { id: 'plastic-x180-y125-z-15-v1', bc: [0, 0] }], ['stop']])
+})

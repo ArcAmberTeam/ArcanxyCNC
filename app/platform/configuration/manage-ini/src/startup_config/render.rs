@@ -196,6 +196,11 @@ impl Settings {
         fields.extend(axis_parameters::values(&text, count)?);
         if running {
             self.prepare_runtime(&mut text)?;
+            if self.launcher.mode == "ready"
+                && ini::get(&text, "BETTERCNC_HOMING", "ORBIT_50_FIXTURE").is_some()
+            {
+                hal.push_str("setp joint.2.orbit-50-fixture true\n");
+            }
             hal.push_str(
                 "setp hm2_7i92.0.watchdog.timeout_ns 5000000\n\
                 net mesa-link-fault hm2_7i92.0.packet-error\n",

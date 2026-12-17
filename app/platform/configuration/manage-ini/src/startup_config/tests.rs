@@ -268,6 +268,79 @@ fn wrapping_rejects_conflicting_travel_or_invalid_placement() {
 }
 
 #[test]
+fn orbit_fixture_requires_reviewed_envelope_and_retains_inhibit_until_ready() {
+    let mut s = with_mesa();
+    wrap_c(&mut s);
+    let mut plan = json!({"xy_search_mm_s":10,"z_search_mm_s":10});
+    let set_plan = |s: &mut Settings, plan: &Value| {
+        s.launcher.profiles.get_mut(&5).unwrap().zhulong_z_first =
+            Some(serde_json::from_value(plan.clone()).unwrap());
+    };
+    set_plan(&mut s, &plan);
+    assert!(s.render(5).is_err());
+    plan["orbit_50_fixture"] = json!("plastic-x180-y125-z-15-v1");
+    set_plan(&mut s, &plan);
+    assert!(s.render(5).is_err());
+    s.change(
+        5,
+        changes(&[
+            ("X.maxFeed", "900"),
+            ("Y.maxFeed", "900"),
+            ("Z.maxFeed", "600"),
+            ("X.acceleration", "500"),
+            ("Y.acceleration", "500"),
+            ("Z.acceleration", "500"),
+            ("B.maxFeed", "300"),
+            ("C.maxFeed", "300"),
+            ("X.scale", "320"),
+            ("Y.scale", "320"),
+            ("Z.scale", "320"),
+            ("B.scale", "100"),
+            ("C.scale", "100"),
+        ]),
+    )
+    .unwrap();
+    let setup = s.render(5).unwrap();
+    assert!(setup.hal.contains("motion.homing-inhibit true"));
+    assert!(!setup.hal.contains("orbit-50-fixture"));
+    s.launcher.selected_axis_count = 5;
+    s.launcher.mode = "ready".into();
+    assert!(s.render(5).is_err());
+    let v = &mut s.launcher.verification;
+    v.safety_chain = true;
+    v.switch_inputs = true;
+    v.drive_wiring_and_scale = true;
+    v.motor_mapping = true;
+    v.motor_directions = true;
+    v.homing_speeds = true;
+    let output = s.render(5).unwrap();
+    assert!(output.hal.contains("setp joint.2.orbit-50-fixture true\n"));
+    for (section, key, value) in [
+        (
+            "BETTERCNC_HOMING",
+            "ORBIT_50_FIXTURE",
+            "plastic-x180-y125-z-15-v1",
+        ),
+        ("JOINT_0", "HOME_SEARCH_VEL", "-10"),
+        ("JOINT_1", "HOME_SEARCH_VEL", "-10"),
+        ("JOINT_2", "HOME_SEARCH_VEL", "10"),
+        ("JOINT_2", "HOME_LATCH_VEL", "0.5"),
+        ("JOINT_2", "MAX_VELOCITY", "10"),
+        ("AXIS_Z", "MAX_VELOCITY", "10"),
+        ("BETTERCNC_JOG", "Z_MM_S", "5"),
+    ] {
+        assert_eq!(crate::ini::get(&output.ini, section, key), Some(value));
+    }
+    plan["z_search_mm_s"] = json!(11);
+    set_plan(&mut s, &plan);
+    assert!(s.render(5).is_err());
+    plan["z_search_mm_s"] = json!(10);
+    plan["orbit_50_fixture"] = json!("unknown");
+    set_plan(&mut s, &plan);
+    assert!(s.render(5).is_err());
+}
+
+#[test]
 fn requested_speed_is_optional_and_never_controls_motion() {
     let mut s = with_mesa();
     let mut plan = json!({"xy_search_mm_s":2, "z_search_mm_s":1});

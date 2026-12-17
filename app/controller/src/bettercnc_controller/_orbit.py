@@ -1,10 +1,13 @@
-"""Fixed empty-table indexing. No user file, offsets, MDI, homing or spindle commands."""
+"""Bounded exhibition moves. No user file, offsets, MDI, homing or spindle commands."""
 
 import math
 from dataclasses import dataclass
 
+from ._config import AXES, ORBIT_FIXTURE
+
 ACTION = "program.orbit-demo"
-SPEED = 3.0
+SPEED = {0: 5.0, 1: 5.0, 2: 2.5, 4: 3.0, 5: 3.6}
+DISPLAY_XYZ = (180, 125, -15)
 # World coordinates in degrees. Trivkins BC maps to world indices 4 and 5.
 # Keep each native increment bounded even if communication is interrupted.
 MAX_INCREMENT = 15
@@ -13,7 +16,13 @@ ANGLE_TOL = 0.01
 PARK_TOL = 0.005
 
 
-def verified_park(payload):
+def speed(index, fixture):
+    return SPEED[index] if fixture else 3.0
+
+
+def verified_park(payload, fixture):
+    if fixture and payload.pop("fixture", None) != ORBIT_FIXTURE:
+        raise ValueError("请在本机确认 Orbit 50 假刀演示路径")
     point = payload.get("parkedXYZ")
     if (
         set(payload) != {"clearanceConfirmed", "parkedXYZ"}
@@ -22,8 +31,22 @@ def verified_park(payload):
         or len(point) != 3
         or not all(type(v) in (int, float) and math.isfinite(v) for v in point)
     ):
-        raise ValueError("请现场确认空台、主轴隔离、XYZ 停放位置及完整摆动空间")
+        raise ValueError("请现场确认工装、主轴隔离、XYZ 位置及完整摆动空间")
     return tuple(point)
+
+
+def tool_reason(s):
+    if s["tool"] != 0:
+        return "演示要求刀具号为零，禁止安装真刀"
+    if (
+        s["spindleSpeed"] != 0
+        or s["spindleDirection"] != 0
+        or s.get("spindleFeedbackRpm") not in (None, 0)
+        or s["mist"]
+        or s["flood"]
+    ):
+        return "演示要求主轴和冷却已停止"
+    return ""
 
 
 def reason(s, config, stat, module):
@@ -48,11 +71,12 @@ def reason(s, config, stat, module):
                 config.joint_limits[j] or 0,
                 config.jog_targets.get(axis, 0),
             )
-            < SPEED
-            for j, axis in enumerate("BC", 3)
+            < speed(AXES.index(axis), config.orbit_fixture)
+            for j, axis in enumerate("XYZBC")
+            if config.orbit_fixture or j >= 3
         )
     ):
-        return "需要已验收的 XYZBC 连续 C 轴配置，B/C 允许速度至少 3°/s"
+        return "请检查五轴验收、连续 C 轴和各轴速度上限"
     if not s["powered"] or s["estop"] or s["homed"] != [True] * 5:
         return "仅允许已使能且五轴全部已回零的机床演示"
     if s["mode"] != "manual" or stat.motion_mode != module.TRAJ_MODE_TELEOP:
@@ -62,16 +86,9 @@ def reason(s, config, stat, module):
             limit = config.axis_limits[axis]
             if not limit["min"] <= value <= limit["max"]:
                 return "XYZ 停放位置超出机床范围"
-    if s["tool"] != 0:
-        return "演示要求空主轴且刀具号为零"
-    if (
-        s["spindleSpeed"] != 0
-        or s["spindleDirection"] != 0
-        or s.get("spindleFeedbackRpm") not in (None, 0)
-        or s["mist"]
-        or s["flood"]
-    ):
-        return "演示要求主轴和冷却已停止"
+    issue = tool_reason(s)
+    if issue:
+        return issue
     if (
         s["paused"]
         or s["blockDelete"]
@@ -91,26 +108,29 @@ def reason(s, config, stat, module):
     return ""
 
 
-@dataclass(frozen=True)
+@dataclass
 class Segment:
-    park: tuple
-    commanded_park: tuple
     start: tuple
     end: tuple
     index: int
+    fixture: bool
+    locked: tuple | None = None
 
     def check(self, s, moving):
-        lo, hi = (self.start, self.end) if moving else (self.start, self.start)
-        for key, locked in (
-            ("commandedPosition", self.commanded_park),
-            ("actualPosition", self.park),
-        ):
+        # Lock both readings independently. Only the currently requested axis may change.
+        readings = tuple(tuple(s[key][:3]) for key in ("commandedPosition", "actualPosition"))
+        if self.locked is None:
+            self.locked = readings
+        for key, locked in zip(("commandedPosition", "actualPosition"), self.locked, strict=True):
             pos = s[key]
-            if tuple(pos[:3]) != locked:
-                return "XYZ 停放位置变化，已取消后续转位"
-            for axis, a, b in zip((4, 5), lo, hi, strict=True):
-                if not min(a, b) - ANGLE_TOL <= pos[axis] <= max(a, b) + ANGLE_TOL:
-                    return "B/C 未在预期位置，请检查起点和转台状态"
+            for axis in SPEED:
+                a = self.start[axis]
+                b = self.end[axis] if moving else a
+                tol = PARK_TOL if axis < 3 else ANGLE_TOL
+                if axis < 3 and (axis != self.index or not moving) and pos[axis] != locked[axis]:
+                    return "XYZ 停放位置变化，已取消后续转位"
+                if not min(a, b) - tol <= pos[axis] <= max(a, b) + tol:
+                    return "机床位置偏离演示路径，已取消后续动作"
         return ""
 
     def finished(self, s):
@@ -118,24 +138,30 @@ class Segment:
             not s["busy"]
             and s["velocity"] == 0
             and all(
-                abs(s[key][i] - goal) <= ANGLE_TOL
+                abs(s[key][i] - self.end[i]) <= (PARK_TOL if i < 3 else ANGLE_TOL)
                 for key in ("actualPosition", "commandedPosition")
-                for i, goal in enumerate(self.end, 4)
+                for i in SPEED
             )
         )
 
 
-def segments(park, commanded):
-    # Allow initial step quantization, then lock both independent readings exactly.
-    if any(
+def segments(park, s, fixture):
+    if tuple(s["actualPosition"][:3]) != park or any(
         not math.isclose(a, b, abs_tol=PARK_TOL, rel_tol=0)
-        for a, b in zip(park, commanded, strict=True)
+        for a, b in zip(park, s["commandedPosition"][:3], strict=True)
     ):
-        raise ValueError("XYZ 指令位置与反馈位置不一致")
-    bc = [0, 0]
-    for goal in POSITIONS:
-        for i in (1, 0):
-            while bc[i] != goal[i]:
-                old = tuple(bc)
-                bc[i] += max(-MAX_INCREMENT, min(MAX_INCREMENT, goal[i] - bc[i]))
-                yield Segment(park, commanded, old, tuple(bc), 4 + i)
+        raise ValueError("请重新核对 XYZ 机床坐标")
+    position = [*park, 0, 0, 0]
+    # XYZ use the fresh machine origin. No diagonal travel or descent before both arrivals.
+    goals = list(enumerate(DISPLAY_XYZ)) if fixture else []
+    for b, c in POSITIONS:
+        goals.extend(((5, c), (4, b)))
+    for index, target in goals:
+        while position[index] != target:
+            start = tuple(position)
+            remaining = target - position[index]
+            if abs(remaining) <= MAX_INCREMENT + PARK_TOL:
+                position[index] = target
+            else:
+                position[index] += math.copysign(MAX_INCREMENT, remaining)
+            yield Segment(start, tuple(position), index, fixture)

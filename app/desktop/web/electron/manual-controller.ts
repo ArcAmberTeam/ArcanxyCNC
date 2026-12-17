@@ -1,4 +1,4 @@
-import { jogAxes, offlineState, type ControlState, type LimitFault, type JogAxis, type JogRequest } from '../bridge.js'
+import { jogAxes, offlineState, orbitFixture, type ControlState, type LimitFault, type JogAxis, type JogRequest } from '../bridge.js'
 import { RemoteError } from './session.js'
 import { activeAxisSettings, machineReadings } from './machine-readings.js'
 
@@ -142,9 +142,15 @@ export class ManualController {
     const xyz = data.connected && data.motionMode === 'world' && Array.isArray(data.actualPosition)
       ? data.actualPosition.slice(0, 3) : []
     const parkedXYZ = xyz.length === 3 && xyz.every(Number.isFinite) ? xyz : null
+    const fixture = data.orbitDemoFixture === true
+    const bc = fixture && parkedXYZ && data.linearUnits === 1 && data.angularUnits === 1
+      && Array.isArray(data.actualPosition) ? data.actualPosition.slice(4, 6) : []
+    const parkedBC = bc.length === 2 && bc.every(Number.isFinite) ? bc : null
     this.state = {
-      parkedXYZ, linearUnits: positive(data.linearUnits) ? data.linearUnits : null,
+      parkedXYZ, parkedBC, linearUnits: positive(data.linearUnits) ? data.linearUnits : null,
+      orbitDemoFixture: fixture,
       orbitDemoReady: data.connected && data.estop === false && data.powered === true
+        && (fixture ? !!parkedBC : data.orbitDemoFixture === undefined || data.orbitDemoFixture === false)
         && !!parkedXYZ && positive(data.linearUnits) && !limitFault && capabilities['program.orbit-demo'] === true,
       orbitDemoActive: data.connected && data.orbitDemoActive === true,
       orbitDemoReason: typeof data.orbitDemoReason === 'string' ? data.orbitDemoReason : '',
@@ -229,7 +235,7 @@ export class ManualController {
       void this.stop()
     }
     if (this.now() - this.sampledAt >= 500 && (this.state.canEstop || this.state.estop !== null || this.state.canJog || this.state.canHomeAll || this.state.readings || this.state.programFile !== null)) {
-      this.state = { ...this.state, orbitDemoReady: false, parkedXYZ: null, orbitDemoReason: '机床状态已过期', limitFault: null, homeReason: '机床状态已过期', manualHomingAxes: [], canConfirmManualHome: false, canCancelManualHome: false, readings: null, activeAxes: null, axes: {}, programFile: null, canLoadProgram: false, canStartCycle: false, canJog: false, jogMode: null, canSetPower: false, powered: null, canHomeAll: false, canEstop: false, estop: null, reason: '机床状态已过期，等待更新' }
+      this.state = { ...this.state, orbitDemoReady: false, parkedXYZ: null, parkedBC: null, orbitDemoReason: '机床状态已过期', limitFault: null, homeReason: '机床状态已过期', manualHomingAxes: [], canConfirmManualHome: false, canCancelManualHome: false, readings: null, activeAxes: null, axes: {}, programFile: null, canLoadProgram: false, canStartCycle: false, canJog: false, jogMode: null, canSetPower: false, powered: null, canHomeAll: false, canEstop: false, estop: null, reason: '机床状态已过期，等待更新' }
       this.emit()
     }
   }
@@ -363,19 +369,26 @@ export class ManualController {
     this.accept(await this.transport.request('command.execute', { action: 'file.open', payload: { path } }, current))
   }
 
-  async startDemo(verify: () => Promise<void>, xyz: unknown, confirmed: unknown) {
+  async startDemo(verify: () => Promise<void>, xyz: unknown, confirmed: unknown, fixture?: unknown) {
     if (confirmed !== true || !Array.isArray(xyz) || xyz.length !== 3 || !xyz.every(Number.isFinite)) {
       throw new Error('请先确认空载条件及停放位置')
     }
+    const review = fixture === undefined ? undefined : record(fixture)
+    const bc = review?.bc
     const generation = this.generation
     const current = () => generation === this.generation && this.state.orbitDemoReady
+      && (this.state.orbitDemoFixture
+        ? review?.id === orbitFixture && Array.isArray(bc) && bc.length === 2
+          && this.state.parkedBC?.every((value, i) => value === bc[i]) === true && this.state.canEstop
+        : review === undefined)
       && !this.state.orbitDemoActive && !this.held && this.fresh() && this.now() - this.sampledAt < 500
       && this.state.parkedXYZ?.every((value, i) => value === xyz[i]) === true
     if (this.openingModel || !current()) throw new Error('请重新核对机床位置与空载条件')
     this.openingModel = true
     try {
       await verify()
-      await this.sendControl('program.orbit-demo', { clearanceConfirmed: true, parkedXYZ: xyz }, current)
+      const payload = { clearanceConfirmed: true, parkedXYZ: xyz, ...(review ? { fixture: orbitFixture } : {}) }
+      await this.sendControl('program.orbit-demo', payload, current)
       this.demoLease = generation === this.generation && this.fresh() && this.state.orbitDemoActive
     } finally { this.openingModel = false }
   }
@@ -433,13 +446,21 @@ export class ManualController {
       () => current() && this.state.canStartCycle && this.state.programFile === file && record(this.snapshot.capabilities)[action] === true)
   }
 
-  async homeAll(confirmed: unknown) {
+  async homeAll(confirmed: unknown, verifyOrbit?: () => Promise<void>) {
     if (confirmed !== true) throw new Error('请先确认回零路径无遮挡')
     if (this.submittingHome) throw new Error('回零请求正在提交')
+    const generation = this.generation
+    const available = () => this.state.canHomeAll && !this.starting && !this.stopping
+      && (!verifyOrbit || (generation === this.generation && this.state.orbitDemoFixture
+        && !this.state.orbitDemoActive && !this.state.orbitDemoReady && this.state.estop === false && this.state.canEstop
+        && !this.state.limitFault && !this.state.manualHomingAxes.length && this.fresh() && this.now() - this.sampledAt < 500))
     this.submittingHome = true
     try {
-      await this.sendControl('machine.power-and-home', { clearanceConfirmed: true },
-        () => this.state.canHomeAll && !this.starting && !this.stopping)
+      if (verifyOrbit) {
+        if (!available()) throw new Error('请重新确认演示机型和回零条件')
+        await verifyOrbit()
+      }
+      await this.sendControl('machine.power-and-home', { clearanceConfirmed: true }, available)
     } finally { this.submittingHome = false }
   }
 

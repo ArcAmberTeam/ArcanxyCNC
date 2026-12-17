@@ -795,6 +795,155 @@ class StagedHomingTests(unittest.TestCase):
         payload = {"clearanceConfirmed": True, "parkedXYZ": [1, 2, -3]}
         return vendor, Controller(module=vendor), payload
 
+    def fixture_vendor(self):
+        vendor, _, payload = self.orbit_ready()
+        vendor.status.motion_mode = vendor.TRAJ_MODE_FREE
+        vendor.status.actual_position[:3] = vendor.status.position[:3] = [0.0] * 3
+        payload.update(parkedXYZ=[0, 0, 0], fixture="plastic-x180-y125-z-15-v1")
+        values = vendor.ini_values
+        values["BETTERCNC_HOMING", "ORBIT_50_FIXTURE"] = payload["fixture"]
+        values["BETTERCNC_JOG", "XY_MM_S"] = "15"
+        values["BETTERCNC_JOG", "Z_MM_S"] = "5"
+        for j, axis in enumerate("XYZ"):
+            values[f"JOINT_{j}", "HOME_SEARCH_VEL"] = "10" if j == 2 else "-10"
+            for section in (f"JOINT_{j}", "AXIS_" + axis):
+                values[section, "MAX_ACCELERATION"] = "500"
+                values[section, "MAX_VELOCITY"] = "10" if j == 2 else "15"
+        return vendor, payload
+
+    def fixture_homed(self):
+        vendor, payload = self.fixture_vendor()
+        vendor, controller = self.pending(vendor)
+        self.assertTrue(controller.dispatch("machine.manual-home-confirm", {"confirmed": True}))
+        vendor.confirm()
+        controller.poll()
+        vendor.confirm()
+        vendor.status.motion_mode = vendor.TRAJ_MODE_TELEOP
+        status = controller.poll()
+        self.assertTrue(status["orbitDemoFixture"])
+        self.assertTrue(status["capabilities"]["program.orbit-demo"], status["orbitDemoReason"])
+        self.assertEqual([m for m, _ in vendor.calls], ["unhome", "home", "home", "home"])
+        return vendor, controller, payload
+
+    def test_fixture_orders_xyz_before_rotation_and_never_starts_spindle(self):
+        vendor, controller, payload = self.fixture_homed()
+        self.assertTrue(controller.dispatch("program.orbit-demo", payload))
+        s = vendor.status
+        axes = []
+        for _ in range(80):
+            method, (kind, mode, axis, speed, distance) = vendor.calls[-1]
+            self.assertEqual((method, kind, mode), ("jog", vendor.JOG_INCREMENT, 0))
+            self.assertTrue(0 < distance <= 15)
+            if not axes or axes[-1] != axis:
+                axes.append(axis)
+            if axis > 2:
+                self.assertEqual(s.position[:3], [180, 125, -15])
+                self.assertEqual(abs(speed), 3 if axis == 4 else 3.6)
+            else:
+                self.assertEqual(speed, (5, 5, -2.5)[axis])
+                self.assertEqual(s.position[4:6], [0, 0])
+                if axis == 2:
+                    self.assertEqual(s.position[:2], [180, 125])
+            vendor.confirm()
+            before = len(vendor.calls)
+            s.position[axis] += distance if speed > 0 else -distance
+            controller.poll()
+            self.assertEqual(len(vendor.calls), before)
+            s.actual_position[axis] = s.position[axis]
+            status = controller.poll()
+            if not status["orbitDemoActive"]:
+                break
+        self.assertEqual(status["commandState"], "completed")
+        self.assertEqual(axes[:4], [0, 1, 2, 5])
+        self.assertEqual(s.position[:6], [180, 125, -15, 0, 0, -360])
+        self.assertFalse(controller.dispatch("program.orbit-demo", payload))
+
+    def test_fixture_requires_fresh_manual_zero_and_exact_local_consent(self):
+        action = "program.orbit-demo"
+        vendor, payload = self.fixture_vendor()
+        vendor.status.motion_mode = vendor.TRAJ_MODE_TELEOP
+        self.assertFalse(Controller(module=vendor).dispatch(action, payload))
+        self.assertEqual(vendor.calls, [])
+        other, controller, old = self.orbit_ready()
+        self.assertFalse(controller.dispatch(action, {**old, "fixture": payload["fixture"]}))
+        self.assertEqual(other.calls, [])
+        for case in ("legacy", "position", "serial", "path", "disconnect"):
+            vendor, controller, payload = self.fixture_homed()
+            if case == "legacy":
+                del payload["fixture"]
+            elif case == "position":
+                vendor.status.position[0] = vendor.status.actual_position[0] = 1
+                payload["parkedXYZ"][0] = 1
+            elif case == "serial":
+                vendor.status.echo_serial_number += 1
+            elif case == "disconnect":
+                vendor.available = False
+                controller.poll()
+                vendor.available = True
+            else:
+                payload["target"] = [180, 125, -15]
+            self.assertFalse(controller.dispatch(action, payload), case)
+            self.assertEqual(len(vendor.calls), 4)
+
+    def test_fixture_cancels_on_cross_axis_motion_before_descent(self):
+        vendor, controller, payload = self.fixture_homed()
+        self.assertTrue(controller.dispatch("program.orbit-demo", payload))
+        vendor.status.actual_position[1] = 0.001
+        status = controller.poll()
+        self.assertFalse(status["orbitDemoActive"])
+        self.assertEqual(vendor.calls[-1], ("jog", (vendor.JOG_STOP, 0, 0)))
+        vendor.confirm()
+        controller.poll()
+        self.assertEqual(len(vendor.calls), 6)
+
+    def test_fixture_keeps_emergency_stop_available_and_cancels_the_sequence(self):
+        vendor, controller, payload = self.fixture_homed()
+        self.assertTrue(controller.dispatch("program.orbit-demo", payload))
+        status = controller.poll()
+        for action in ("machine.estop", "program.stop", "jog.stop"):
+            self.assertTrue(status["capabilities"][action])
+        self.assertTrue(controller.dispatch("machine.estop", {"enabled": True}))
+        self.assertEqual(
+            vendor.calls[-2:],
+            [
+                ("jog", (vendor.JOG_STOP, 0, 0)),
+                ("state", (vendor.STATE_ESTOP,)),
+            ],
+        )
+        vendor.confirm()
+        self.assertFalse(controller.poll()["orbitDemoActive"])
+        self.assertEqual(len(vendor.calls), 7)
+
+    def test_fixture_checks_tool_before_homing(self):
+        vendor, _ = self.fixture_vendor()
+        vendor.status.tool_in_spindle = 1
+        controller = Controller(module=vendor)
+        self.assertFalse(controller.poll()["capabilities"]["machine.power-and-home"])
+        self.assertFalse(
+            controller.dispatch("machine.power-and-home", {"clearanceConfirmed": True})
+        )
+        self.assertEqual(vendor.calls, [])
+
+    def test_fast_z_requires_exact_fixture_and_checked_limits(self):
+        for section, field, value in (
+            ("BETTERCNC_HOMING", "ORBIT_50_FIXTURE", None),
+            ("BETTERCNC_HOMING", "ORBIT_50_FIXTURE", "other"),
+            ("AXIS_Z", "MAX_VELOCITY", "5"),
+            ("JOINT_2", "MAX_VELOCITY", "5"),
+            ("JOINT_2", "MAX_ACCELERATION", "100"),
+            ("JOINT_2", "HOME_LATCH_VEL", "4"),
+            ("JOINT_1", "HOME_SEARCH_VEL", "-12"),
+            ("AXIS_X", "MAX_LIMIT", "179"),
+        ):
+            vendor, _ = self.fixture_vendor()
+            vendor.ini_values[section, field] = value
+            controller = Controller(module=vendor)
+            self.assertFalse(controller.poll()["homingConfigured"], field)
+            self.assertFalse(
+                controller.dispatch("machine.power-and-home", {"clearanceConfirmed": True})
+            )
+            self.assertEqual(vendor.calls, [])
+
     def test_orbit_only_indexes_bc_after_each_confirmed_arrival(self):
         vendor, controller, payload = self.orbit_ready()
         action = "program.orbit-demo"
@@ -839,6 +988,26 @@ class StagedHomingTests(unittest.TestCase):
         ):
             self.assertFalse(controller.dispatch("program.orbit-demo", {**payload, **change}))
         self.assertEqual(vendor.calls, [])
+
+    def test_orbit_checks_c_speed_separately_from_b(self):
+        for section, field in (
+            ("AXIS_C", "MAX_VELOCITY"),
+            ("JOINT_4", "MAX_VELOCITY"),
+            ("BETTERCNC_JOG", "C_DEG_S"),
+        ):
+            vendor, payload = self.fixture_vendor()
+            vendor.ini_values[section, field] = "3.5"
+            vendor.status.motion_mode = vendor.TRAJ_MODE_TELEOP
+            controller = Controller(module=vendor)
+            self.assertIn("速度上限", controller.poll()["orbitDemoReason"])
+            self.assertFalse(controller.poll()["capabilities"]["program.orbit-demo"])
+            self.assertFalse(controller.dispatch("program.orbit-demo", payload))
+            self.assertEqual(vendor.calls, [])
+        vendor, controller, payload = self.orbit_ready()
+        vendor.ini_values["BETTERCNC_JOG", "B_DEG_S"] = "3"
+        vendor.ini_values["BETTERCNC_JOG", "C_DEG_S"] = "3"
+        self.assertTrue(controller.dispatch("program.orbit-demo", payload))
+        self.assertEqual(vendor.calls, [("jog", (vendor.JOG_INCREMENT, 0, 5, -3, 15))])
 
     def test_orbit_fails_closed_without_ready_machine(self):
         for condition in ("tool", "unhomed", "override", "angle", "limited", "busy", "joint"):

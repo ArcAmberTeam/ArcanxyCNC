@@ -103,6 +103,11 @@ pub(crate) fn fields(name: &str, installed: bool) -> Vec<Hint> {
                     "XY 首次寻零调试速度 · mm/s，需满足制动余量",
                     "2",
                 ),
+                hint(
+                    "orbit_50_fixture",
+                    "仅限已验收假刀工装 · 回零后依次 X180 Y125 Z-15 再转位",
+                    r#""plastic-x180-y125-z-15-v1""#,
+                ),
                 hint("z_search_mm_s", "Z 向上寻零调试速度 · mm/s", "1"),
                 hint("axes", "轴顺序 · XYZ / XYZC / XYZBC", "\"\""),
                 hint("ini", "该方案生成的 INI 路径", "\"\""),

@@ -131,6 +131,16 @@ def build(root, output, integration_tests):
                 for axis in range(3):
                     for scenario in scenarios:
                         subprocess.run([str(harness), scenario, str(axis), *profile], check=True, timeout=15)
+        orbit_cases = ("normal", "disabled", "overspeed", "accel", "latch", "opposite", "cancel")
+        run(
+            "cc", "-std=gnu11", "-DULAPI", "-DEXPORT_SYMBOL(x)=", "-Wall", "-Wextra",
+            f"-I{headers}", f"-I{staged_vendor / 'homing/upstream'}",
+            f"-I{staged_vendor / 'tests/homing'}", "-Wl,--wrap=hal_pin_bit_newf",
+            root / "tools/mesa-homing/test_orbit.c", module_work / "homing.c",
+            staged_vendor / "homing/upstream/simple_tp.c", "-lm", "-o", harness,
+        )
+        for scenario in orbit_cases:
+            subprocess.run([str(harness), scenario], check=True, timeout=15)
         if integration_tests:
             run("/usr/bin/python3", "-m", "unittest", "discover", "-s", "tests", "-p", "test_linuxcnc_config.py", "-v", cwd=staged_vendor)
             fpga = native / "vendor/cnc-mesa-fpga"
@@ -146,6 +156,11 @@ def build(root, output, integration_tests):
             "vendor": source,
             "public_api": list(PUBLIC_API),
             "commissioning_profile": REVISION,
+            "orbit_50": {
+                "fixture": "plastic-x180-y125-z-15-v1",
+                "staged_source_sha256": digest(module_work / "homing.c"),
+                "scenarios": list(orbit_cases),
+            },
             "profile_adapter_sha256": digest(root / "tools/mesa-homing/commissioned_profile.py"),
             "validation": {"public_api_scenarios": 81, "hardware_verified": False},
         }

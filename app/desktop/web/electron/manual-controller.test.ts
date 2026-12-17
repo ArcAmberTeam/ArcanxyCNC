@@ -255,6 +255,56 @@ test('lost command acknowledgement is never replayed after reconnect', async () 
   assert.equal(peer.requests.at(-1)?.params.jog_lease, false)
 })
 
+test('fixture homing and Orbit motion require independent reviews of the same configuration', async () => {
+  const { controller, peer } = await setup()
+  const point = [0, 0, 0]
+  const fixture = { id: 'plastic-x180-y125-z-15-v1', bc: [0, 0] }
+  const verify = async () => {}
+  const commands = () => peer.requests.filter(x => x.method === 'command.execute').map(x => x.params)
+  Object.assign(peer.snapshot, { actualPosition: Array(9).fill(0), orbitDemoFixture: true })
+  Object.assign(peer.snapshot.capabilities, { 'machine.power-and-home': true })
+  await controller.poll()
+  await assert.rejects(controller.homeAll(false, verify))
+  await assert.rejects(controller.homeAll(true, async () => { throw new Error('changed') }))
+  await assert.rejects(controller.startDemo(verify, point, true, fixture))
+  assert.deepEqual(commands(), [])
+  await controller.homeAll(true, verify)
+  Object.assign(peer.snapshot.capabilities, { 'program.orbit-demo': true })
+  await controller.poll()
+  await assert.rejects(controller.homeAll(true, verify))
+  await assert.rejects(controller.startDemo(verify, point, true))
+  await assert.rejects(controller.startDemo(verify, point, true, { ...fixture, id: 'other' }))
+  await assert.rejects(controller.startDemo(verify, point, true, { ...fixture, bc: [0, 0.001] }))
+  await assert.rejects(controller.startDemo(async () => {
+    Object.assign(peer.snapshot, { orbitDemoFixture: false })
+    await controller.poll()
+  }, point, true, fixture))
+  await assert.rejects(controller.startDemo(verify, point, true, fixture))
+  assert.deepEqual(commands(), [{ action: 'machine.power-and-home', payload: { clearanceConfirmed: true } }])
+  Object.assign(peer.snapshot, { orbitDemoFixture: true })
+  await controller.poll()
+  await controller.startDemo(verify, point, true, fixture)
+  assert.deepEqual(commands().slice(1), [{
+    action: 'program.orbit-demo', payload: { clearanceConfirmed: true, parkedXYZ: point, fixture: fixture.id },
+  }])
+})
+
+test('fixture homing is cancelled if the screen loses focus or feedback expires during model verification', async () => {
+  for (const reason of ['stale', 'blur', 'estop', 'configuration']) {
+    const { controller, peer, advance, blur } = await setup()
+    Object.assign(peer.snapshot, { orbitDemoFixture: true })
+    Object.assign(peer.snapshot.capabilities, { 'machine.power-and-home': true })
+    await controller.poll()
+    await assert.rejects(controller.homeAll(true, async () => {
+      if (reason === 'stale') { advance(501); controller.heartbeat() }
+      if (reason === 'blur') blur()
+      if (reason === 'estop') { peer.snapshot.estop = true; await controller.poll() }
+      if (reason === 'configuration') { Object.assign(peer.snapshot, { orbitDemoFixture: false }); await controller.poll() }
+    }))
+    assert.equal(peer.requests.some(x => x.method === 'command.execute'), false)
+  }
+})
+
 test('missing controller socket clears after a successful status read', async () => {
   const { controller, peer, advance } = await setup()
   peer.close()

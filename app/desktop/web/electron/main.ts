@@ -128,9 +128,9 @@ app.whenReady().then(async () => {
 }).catch(error => { console.error(error); app.exit(1) })
 
 function registerMachineHandlers(models: ModelLibrary) {
-  ipcMain.handle('control:demo', (event, revision, xyz, confirmed) => {
+  ipcMain.handle('control:demo', (event, revision, xyz, confirmed, fixture) => {
     authorize(event)
-    return controller.startDemo(() => models.verifyDemo(revision), xyz, confirmed)
+    return controller.startDemo(() => models.verifyDemo(revision), xyz, confirmed, fixture)
   })
   ipcMain.handle('control:demo-stop', event => { authorize(event); return controller.stopDemo() })
   ipcMain.handle('control:model', (event, name, revision, confirmed: unknown) => {
@@ -175,7 +175,10 @@ function registerMachineHandlers(models: ModelLibrary) {
   })
   ipcMain.handle('control:limit', (event, id: unknown, decision: unknown) => { authorize(event); return controller.handleLimit(id, decision) })
   ipcMain.handle('control:manual-home', (event, decision: unknown) => { authorize(event); return controller.finishManualHome(decision) })
-  ipcMain.handle('control:home-all', (event, confirmed: unknown) => { authorize(event); return controller.homeAll(confirmed) })
+  ipcMain.handle('control:home-all', (event, confirmed: unknown, revision) => {
+    authorize(event)
+    return controller.homeAll(confirmed, revision === undefined ? undefined : () => models.verifyDemo(revision))
+  })
   ipcMain.handle('control:power', (event, enabled: unknown) => { authorize(event); return controller.setPower(enabled) })
   ipcMain.handle('control:flood', (event, enabled: unknown) => { authorize(event); return controller.setFlood(enabled) })
   ipcMain.handle('control:spindle', (event, direction: unknown, rpm?: unknown) => { authorize(event); return controller.setSpindle(direction, rpm) })

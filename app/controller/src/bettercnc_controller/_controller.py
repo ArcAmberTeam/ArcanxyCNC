@@ -57,6 +57,7 @@ class Controller:
         self._closed = False
         self._steps = deque()
         self._action = ""
+        self._confirmed_home_serial = None
         self._error_context = {}
         self._jogs = set()
         self._jog_contact = None
@@ -93,6 +94,8 @@ class Controller:
                 message = "XYZ 已回零，请手动调整旋转轴并确认"
         if self._action == "machine.manual-home-confirm" and state in ("completed", "unknown"):
             self._manual_pending = ""
+            if state == "completed":
+                self._confirmed_home_serial = self._stat.echo_serial_number
         if (
             state == "completed"
             and self._limit
@@ -163,6 +166,7 @@ class Controller:
     def _publish(self):
         orbit_reason = self._orbit_reason()
         self._snapshot.update(
+            orbitDemoFixture=bool(self._config and self._config.orbit_fixture),
             orbitDemoReason=orbit_reason,
             orbitDemoActive=self._orbit_active(),
             limitFault=self._limit_info(),
@@ -202,23 +206,38 @@ class Controller:
         if reason:
             return reason
         if moving is not None:
+            if moving.fixture != self._config.orbit_fixture:
+                return "工装方案变化，请重新核实机床状态"
             return moving.check(s, True)
         if self._steps or self._jogs or s["busy"] or s["velocity"] != 0:
             return "请等待机床和命令空闲"
         if self._stat.state != self._constant("RCS_DONE"):
             return "请检查上条机床命令状态"
+        if self._config.orbit_fixture:
+            if (
+                self._action != "machine.manual-home-confirm"
+                or self._command_state != "completed"
+                or self._confirmed_home_serial != self._stat.echo_serial_number
+            ):
+                return "请先执行整机回零并现场确认 B/C 零点"
+            if any(
+                abs(x) > _orbit.PARK_TOL
+                for key in ("actualPosition", "commandedPosition")
+                for x in s[key][:3]
+            ):
+                return "假刀演示起点要求 XYZ 机床坐标均为零"
         for key in ("actualPosition", "commandedPosition"):
             if any(abs(s[key][i]) > _orbit.ANGLE_TOL for i in (4, 5)):
                 return "演示起点要求 B、C 机床坐标均为 0°"
         return ""
 
     def _orbit_plan(self, payload):
-        park = _orbit.verified_park(payload)
         reason = self._orbit_reason()
         self._require(not reason, reason)
+        fixture = self._config.orbit_fixture
+        park = _orbit.verified_park(payload, fixture)
         steps = []
-        commanded = tuple(self._snapshot["commandedPosition"][:3])
-        for move in _orbit.segments(park, commanded):
+        for move in _orbit.segments(park, self._snapshot, fixture):
             if not steps:
                 reason = move.check(self._snapshot, False)
                 self._require(not reason, reason)
@@ -252,6 +271,7 @@ class Controller:
         return "回零不可用：HOME_SEQUENCE 或轴配置无效"
 
     def _disconnect(self, message):
+        self._confirmed_home_serial = None
         if self._orbit_active():
             self._cancel_orbit()
             self._command_state = "unknown"
@@ -312,6 +332,7 @@ class Controller:
             )
             self._snapshot.update(spindleFeedbackRpm=rpm, rtcpGeometry=geometry)
             if not self._snapshot["powered"] or self._snapshot["estop"]:
+                self._confirmed_home_serial = None
                 self._jogs.clear()
             if self._manual_pending and not self._manual_context():
                 self._manual_pending = ""
@@ -330,6 +351,8 @@ class Controller:
                 kind, message = error
                 is_error = kind in (self._constant("NML_ERROR"), self._constant("OPERATOR_ERROR"))
                 self._errors.append({"kind": int(kind), "message": str(message), "error": is_error})
+                if is_error:
+                    self._confirmed_home_serial = None
                 if is_error and self._limit:
                     self._limit.trusted = False
                 if is_error and self._manual_pending:
@@ -382,6 +405,14 @@ class Controller:
             raise ValueError(message)
 
     def _guard(self, name):
+        if (
+            self._config
+            and self._config.orbit_fixture
+            and name in ("homeReset", "cyclePower", "homing", "manualHome")
+        ):
+            self._require(
+                not _orbit.tool_reason(self._snapshot), "假刀回零要求刀号为零、主轴和冷却停止"
+            )
         if name == "homeReset":
             s = self._snapshot
             self._require(s["connected"] and s["taskState"] == "estop", "机床急停状态已变化")
@@ -534,6 +565,9 @@ class Controller:
                     elif step.method == "jog" and step.args[0] == self._constant("JOG_STOP"):
                         self._jogs.discard((step.args[1], step.args[2]))
                     self._steps.popleft()
+                    if self._steps and step.orbit and step.orbit.index >= 4:
+                        # Retain the original XYZ readings throughout the entire rotary sequence.
+                        self._steps[0].orbit.locked = step.orbit.locked
                     if not self._steps:
                         self._result("completed", "LinuxCNC 已确认命令：" + self._action)
                         return
@@ -560,11 +594,14 @@ class Controller:
                 reason = self._orbit_reason(move) or move.check(self._snapshot, False)
                 self._require(not reason, reason)
                 self._require(self._snapshot["velocity"] == 0, "转台尚未停稳")
-                delta = move.end[move.index - 4] - self._snapshot["commandedPosition"][move.index]
+                delta = move.end[move.index] - self._snapshot["commandedPosition"][move.index]
                 self._require(
-                    0 < abs(delta) <= _orbit.MAX_INCREMENT + _orbit.ANGLE_TOL, "演示转角超出范围"
+                    0 < abs(delta) <= _orbit.MAX_INCREMENT + _orbit.ANGLE_TOL, "演示步长超出范围"
                 )
-                step.args += (math.copysign(_orbit.SPEED, delta), abs(delta))
+                step.args += (
+                    math.copysign(_orbit.speed(move.index, move.fixture), delta),
+                    abs(delta),
+                )
             if step.required_file is not None:
                 self._require(self._snapshot["file"] == step.required_file, "加工程序已变化")
                 if step.method == "auto":
@@ -727,6 +764,9 @@ class Controller:
         self._require(not self._cam_job or self._cam_job["state"] not in ACTIVE, "已有 CAM 作业")
 
     def _homing_setup(self, clearance_confirmed, *, power_on, reset_estop=False):
+        if self._config and self._config.orbit_fixture:
+            reason = _orbit.tool_reason(self._snapshot)
+            self._require(not reason, reason)
         self._require(clearance_confirmed is True, "必须确认当前装夹下的全部回零路径无干涉")
         reset = reset_estop and self._snapshot["estop"]
         enable = power_on and not self._snapshot["powered"]
@@ -1543,6 +1583,7 @@ class Controller:
                 or (s["estop"] and not s["powered"] and s["taskState"] == "estop")
             )
             and home_all_ready
+            and not (self._config.orbit_fixture and _orbit.tool_reason(s))
             and not (self._config.z_first and (s["estop"] or not self._switches_clear()))
             and not s["limitOverride"]
             and s["spindleDirection"] == 0

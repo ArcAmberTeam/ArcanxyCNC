@@ -122,6 +122,8 @@ export interface LimitFault {
   plan: { axis: 'X' | 'Y' | 'Z'; direction: JogDirection; distance: number; speed: number } | null
 }
 
+export const orbitFixture = 'plastic-x180-y125-z-15-v1'
+
 export interface ControlState {
   limitFault: LimitFault | null
   commissioningJog: boolean
@@ -139,9 +141,11 @@ export interface ControlState {
   canCancelManualHome: boolean
   programFile: string | null
   orbitDemoActive: boolean
+  orbitDemoFixture: boolean
   orbitDemoReady: boolean
   orbitDemoReason: string
   parkedXYZ: readonly number[] | null
+  parkedBC: readonly number[] | null
   linearUnits: number | null
   canLoadProgram: boolean
   canStartCycle: boolean
@@ -157,7 +161,7 @@ export interface ControlState {
 
 export interface ControlBridge {
   setPower(enabled: boolean): Promise<void>
-  homeAll(clearanceConfirmed: true): Promise<void>
+  homeAll(clearanceConfirmed: true, orbitRevision?: string): Promise<void>
   handleLimit(id: string, decision: LimitDecision): Promise<void>
   finishManualHome(decision: 'confirm' | 'cancel'): Promise<void>
   setSpindle(direction: -1 | 0 | 1, rpm?: number): Promise<void>
@@ -168,7 +172,7 @@ export interface ControlBridge {
   startJog(request: JogRequest): Promise<void>
   stopJog(): void
   chooseProgram(): Promise<void>
-  startDemo(revision: string, xyz: readonly number[], confirmed: true): Promise<void>
+  startDemo(revision: string, xyz: readonly number[], confirmed: true, fixture?: { id: typeof orbitFixture; bc: readonly number[] }): Promise<void>
   stopDemo(): Promise<void>
   startModel(name: string, revision: string, confirmed: true): Promise<void>
   startCycle(file: string): Promise<void>
@@ -181,7 +185,7 @@ export function offlineState(reason: string): ControlState {
   return {
     serviceConnected: false, connected: false, canJog: false, jogMode: null, canSetPower: false, powered: null, canHomeAll: false, homeReason: reason, canEstop: false, estop: null,
     limitFault: null, commissioningJog: false, manualHomingAxes: [], canConfirmManualHome: false, canCancelManualHome: false,
-    orbitDemoActive: false, orbitDemoReady: false, orbitDemoReason: reason, parkedXYZ: null, linearUnits: null,
+    orbitDemoActive: false, orbitDemoFixture: false, orbitDemoReady: false, orbitDemoReason: reason, parkedXYZ: null, parkedBC: null, linearUnits: null,
     programFile: null, canLoadProgram: false, canStartCycle: false, jogging: false, axes: {}, activeAxes: null, readings: null, reason, error: '', commandState: 'disconnected',
   }
 }

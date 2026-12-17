@@ -29,10 +29,10 @@ export function useControllerConnection() {
     if (!bridge) throw new Error('请在机床桌面端选择加工程序')
     await bridge.chooseProgram()
   }
-  async function startDemo(revision: string, xyz: readonly number[], confirmed: true) {
+  const startDemo: ControlBridge['startDemo'] = async (revision, xyz, confirmed, fixture) => {
     if (!bridge) throw new Error('控制服务未连接')
     bridge.heartbeat()
-    await bridge.startDemo(revision, [...xyz], confirmed)
+    await bridge.startDemo(revision, [...xyz], confirmed, fixture)
   }
   async function stopDemo() {
     if (!bridge) throw new Error('控制服务未连接')
@@ -58,12 +58,18 @@ export function useControllerConnection() {
     bridge.heartbeat()
     await bridge.resetEmergencyStop(confirmed)
   }
-  async function homeAll(confirmed: true) {
-    if (!bridge || !state.value.canHomeAll || submittingHome.value) return
+  async function homeAll(confirmed: true, orbitRevision?: string) {
+    if (!bridge || !state.value.canHomeAll || submittingHome.value) {
+      if (orbitRevision !== undefined) throw new Error('当前无法提交回零请求')
+      return
+    }
     submittingHome.value = true
     error.value = ''
-    try { bridge.heartbeat(); await bridge.homeAll(confirmed) }
-    catch (problem) { error.value = problem instanceof Error ? problem.message : String(problem) }
+    try { bridge.heartbeat(); await bridge.homeAll(confirmed, orbitRevision) }
+    catch (problem) {
+      if (orbitRevision !== undefined) throw problem
+      error.value = problem instanceof Error ? problem.message : String(problem)
+    }
     finally { submittingHome.value = false }
   }
   async function handleLimit(id: string, decision: LimitDecision) {

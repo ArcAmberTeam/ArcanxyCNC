@@ -85,7 +85,8 @@ async function confirmEmergencyStopReset() {
   <WorkspacePage v-slot="{ activeSection }" :demo-active="state.orbitDemoActive" @stop-demo="stopDemo().catch(showError)" :terminal-enabled="terminalEnabled" :start-disabled="sendingStart || (!!state.programFile && !state.canStartCycle)"
     :can-estop="state.canEstop" :estop="state.estop" :reset-pending="resetPending" @start-cycle="launchCycle" @set-emergency-stop="requestEmergencyStop" @section-change="stop">
     <PreviewPanel v-if="activeSection === 'preview'" :file="state.programFile" />
-    <ModelLibraryPanel v-else-if="activeSection === 'models'" :library="modelLibrary" :state="state" :start-model="startModel" :start-demo="startDemo" @cancel="stop" />
+    <ModelLibraryPanel v-else-if="activeSection === 'models'" :library="modelLibrary" :state="state" :start-model="startModel"
+      :start-demo="startDemo" :home-all="homeAll" @cancel="stop" @estop="requestEmergencyStop(true)" />
     <ManualControlPanel v-else-if="activeSection === 'control'" :state="state" :error="error" :profiles="axisProfiles" :submitting-home="submittingHome"
       @home="homeAll" @start="start" @stop="stop" @power="setMachineControl('power', $event)" @spindle="setSpindle" @flood="setMachineControl('flood', $event)" @feed="setMachineControl('feed', $event)" />
     <SettingsPanel v-else-if="activeSection === 'settings'" v-model:force-touch="forceTouch" :version="applicationVersion" :load-info="loadSystemInfo" :admin-sudo="adminSudo" :terminal-enabled="terminalEnabled" @update:terminal-enabled="setTerminalEnabled" />

@@ -26,6 +26,8 @@ pub(super) struct ZFirst {
     xy_retreat_mm_s: Option<f64>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     z_retreat_mm_s: Option<f64>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    orbit_50_fixture: Option<String>,
     xy_search_mm_s: f64,
     z_search_mm_s: f64,
 }
@@ -212,13 +214,27 @@ impl ZFirst {
         text.push_str(
             "\n[EMCMOT]\nEMCMOT = motmod\nHOMEMOD = zhulong_homing\nSERVO_PERIOD = 1000000\n",
         );
-        require(
-            self.xy_search_mm_s > self.z_search_mm_s
-                && self.xy_search_mm_s <= 15.0
-                && self.z_search_mm_s > 0.5
-                && self.z_search_mm_s <= 5.0,
-            "寻零速度应满足 0.5 < Z ≤ 5 且 Z < XY ≤ 15 mm/s",
-        )?;
+        // Only this reviewed fixture has a matched 10 mm/s first search.
+        // The normal profile, latch, final approach and stopping budget stay unchanged.
+        if let Some(fixture) = &self.orbit_50_fixture {
+            require(
+                fixture == "plastic-x180-y125-z-15-v1"
+                    && ini::get(text, SECTION, "MANUAL_HOMING") == Some("BC")
+                    && wrapped_c(text, 'C')
+                    && self.xy_search_mm_s == 10.0
+                    && self.z_search_mm_s == 10.0,
+                "Orbit 50 需要已核实的假刀方案、手动 BC、连续 C 轴和 XYZ 首次寻零 10 mm/s",
+            )?;
+            *text = ini::set(text, SECTION, "ORBIT_50_FIXTURE", fixture)?;
+        } else {
+            require(
+                self.xy_search_mm_s > self.z_search_mm_s
+                    && self.xy_search_mm_s <= 15.0
+                    && self.z_search_mm_s > 0.5
+                    && self.z_search_mm_s <= 5.0,
+                "寻零速度应满足 0.5 < Z ≤ 5 且 Z < XY ≤ 15 mm/s",
+            )?;
+        }
         for (index, axis) in "XYZ".chars().enumerate() {
             let z = axis == 'Z';
             let joint = format!("JOINT_{index}");
@@ -245,6 +261,18 @@ impl ZFirst {
                 },
                 "XYZ 软限位需在两端开关以内各保留 5 mm",
             )?;
+            if self.orbit_50_fixture.is_some() {
+                let (span, low, high, max_speed) = [
+                    (210.0, 0.0, 200.0, 15.0),
+                    (250.0, 0.0, 240.0, 15.0),
+                    (50.0, -40.0, 0.0, 10.0),
+                ][index];
+                require(
+                    (travel, min, max, acceleration) == (span, low, high, 500.0)
+                        && number(text, &joint, "MAX_VELOCITY")? == max_speed,
+                    "Orbit 50 行程、软限位、速度上限或加速度与验收方案不符",
+                )?;
+            }
             home_values(
                 text,
                 &joint,

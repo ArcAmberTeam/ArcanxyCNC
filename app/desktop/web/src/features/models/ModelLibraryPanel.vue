@@ -2,7 +2,7 @@
 import { nextTick, onMounted, ref, shallowRef } from 'vue'
 import { ChevronLeft, RefreshCw } from '@lucide/vue'
 import { Button } from '@/components/ui/button'
-import type { ControlState, ModelEntry, ModelLibraryBridge } from '../../../bridge'
+import type { ControlBridge, ControlState, ModelEntry, ModelLibraryBridge } from '../../../bridge'
 import ModelThumbnail from './ModelThumbnail.vue'
 import ModelViewer from './ModelViewer.vue'
 import ModelAction from './ModelAction.vue'
@@ -11,9 +11,10 @@ const props = defineProps<{
   library?: ModelLibraryBridge
   state: ControlState
   startModel: (name: string, revision: string, confirmed: true) => Promise<void>
-  startDemo: (revision: string, xyz: readonly number[], confirmed: true) => Promise<void>
+  startDemo: ControlBridge['startDemo']
+  homeAll: ControlBridge['homeAll']
 }>()
-const emit = defineEmits<{ cancel: [] }>()
+const emit = defineEmits<{ cancel: []; estop: [] }>()
 const entries = shallowRef<ModelEntry[]>([])
 const selected = shallowRef<ModelEntry>()
 const directory = ref('')
@@ -97,7 +98,8 @@ onMounted(refresh)
           @change="emit('cancel')">
           <option v-for="model in selected.models" :key="model" :value="model">{{ model }}</option>
         </select>
-        <ModelAction :entry="selected" :state="state" :ready="ready" :start-model="startModel" :start-demo="startDemo" />
+        <ModelAction :entry="selected" :state="state" :ready="ready" :start-model="startModel"
+          :start-demo="startDemo" :home-all="homeAll" @estop="emit('estop')" />
       </header>
       <ModelViewer :entry="selected" :file="file" :library="library" @ready="ready = $event" />
       <div id="model-feedback" class="flex min-h-10 items-center justify-between gap-3 pt-2 text-sm text-muted-foreground">
