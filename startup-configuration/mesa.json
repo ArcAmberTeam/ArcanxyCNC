@@ -1,5 +1,13 @@
 {
   "model": null,
   "address": null,
-  "stepgens": null
+  "stepgens": null,
+  "limit_inputs": {
+    "x_neg": 20,
+    "x_pos": 23,
+    "y_neg": 21,
+    "y_pos": 24,
+    "z_neg": 22,
+    "z_pos": 31
+  }
 }
