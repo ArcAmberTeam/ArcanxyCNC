@@ -125,6 +125,22 @@ impl Settings {
                         && !(config.contains_key(name) && motor.contains_key(name)),
                     "轴或电机参数格式无效",
                 )?;
+                if name == "wrappedRotary" {
+                    require(
+                        layout == "XYZBC" && letter == 'C' && matches!(raw.as_str(), "0" | "1"),
+                        "仅五轴方案的 C 轴可设置 wrappedRotary，取值为 0 或 1",
+                    )?;
+                    if raw == "1" {
+                        require(
+                            profile.zhulong_z_first.is_some(),
+                            "连续旋转需要五轴分阶段手动回零方案",
+                        )?;
+                        text = ini::set(&text, "AXIS_C", "TYPE", "ANGULAR")?;
+                        text = ini::set(&text, "AXIS_C", "WRAPPED_ROTARY", "1")?;
+                    }
+                    fields.insert("C.wrappedRotary".into(), raw.clone());
+                    continue;
+                }
                 if name == "direction" {
                     require(
                         matches!(raw.as_str(), "positive" | "negative"),

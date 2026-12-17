@@ -104,7 +104,8 @@ impl Settings {
                     && scale > 0.0
                     && speed * scale <= 75000.0
                     && value("MAX_ACCELERATION")? > 0.0
-                    && value("MAX_LIMIT")? - value("MIN_LIMIT")? > 5.0,
+                    && (super::homing::wrapped_c(text, axis)
+                        || value("MAX_LIMIT")? - value("MIN_LIMIT")? > 5.0),
                 "请核对电机通道、当量、软限位及步进脉冲频率",
             )?;
             if !jog && index < 3 {

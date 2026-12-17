@@ -327,6 +327,25 @@ test('closing the window releases the connection and never reconnects', async ()
   assert.equal(peer.requests.length, count)
 })
 
+test('only a wrapped C readout folds turns after applying work offsets', async () => {
+  const { controller, peer } = await setup()
+  const actualPosition = [0, 0, 0, 0, -30, -365, 0, 0, 0]
+  Object.assign(peer.snapshot, {
+    g5xIndex: 1, rotationXY: 0, actualPosition,
+    g5xOffset: [0, 0, 0, 0, 0, 5, 0, 0, 0],
+    toolOffset: Array(9).fill(0), g92Offset: Array(9).fill(0),
+  })
+  await controller.poll()
+  assert.equal(controller.state.readings!.position.C, -370)
+  Object.assign(peer.snapshot.axisLimits.C, { wrappedRotary: true })
+  for (const [raw, displayed] of [[-365, 350], [725, 0], [765, 40]]) {
+    actualPosition[5] = raw
+    await controller.poll()
+    assert.equal(controller.state.readings!.position.C, displayed)
+    assert.equal(controller.state.readings!.position.B, -30)
+  }
+})
+
 test('overview uses rotated work coordinates and sends explicit bounded settings only with fresh feedback', async () => {
   const { controller, peer, advance } = await setup()
   Object.assign(peer.snapshot, {

@@ -188,6 +188,85 @@ fn z_first_plan_is_inhibited_and_keeps_both_limits_per_joint() {
     }
 }
 
+fn wrap_c(settings: &mut Settings) {
+    settings
+        .change(
+            5,
+            changes(&[
+                ("C.wrappedRotary", "1"),
+                ("C.measuredTravel", ""),
+                ("C.min", ""),
+                ("C.max", ""),
+                ("C.angleMin", ""),
+                ("C.angleMax", ""),
+            ]),
+        )
+        .unwrap();
+}
+
+#[test]
+fn wrapping_is_opt_in_and_only_changes_five_axis_c_travel() {
+    use crate::ini::get;
+    let mut settings = defaults();
+    let finite = settings.render(5).unwrap();
+    let four = settings.render(4).unwrap();
+    settings
+        .change(5, changes(&[("C.wrappedRotary", "")]))
+        .unwrap();
+    assert_eq!(settings.render(5).unwrap().ini, finite.ini);
+    wrap_c(&mut settings);
+    let result = settings.render(5).unwrap();
+    assert_eq!(settings.render(4).unwrap().ini, four.ini);
+    assert_eq!(result.hal, finite.hal);
+    assert_eq!(result.values["C.wrappedRotary"], "1");
+    assert_eq!(result.values["C.homing"], "manual");
+    assert_eq!(get(&result.ini, "AXIS_C", "WRAPPED_ROTARY"), Some("1"));
+    assert_eq!(get(&result.ini, "AXIS_C", "TYPE"), Some("ANGULAR"));
+    assert_eq!(get(&result.ini, "JOINT_4", "HOME_SEQUENCE"), Some("101"));
+    for key in ["HOME", "HOME_OFFSET", "HOME_SEARCH_VEL", "HOME_LATCH_VEL"] {
+        assert_eq!(get(&result.ini, "JOINT_4", key), Some("0"));
+    }
+    for section in ["AXIS_C", "JOINT_4"] {
+        for key in ["MIN_LIMIT", "MAX_LIMIT", "MEASURED_TRAVEL_DEG"] {
+            assert_eq!(get(&result.ini, section, key), None);
+        }
+    }
+    for section in ["AXIS_B", "JOINT_3"] {
+        assert_eq!(get(&result.ini, section, "MIN_LIMIT"), Some("-90"));
+        assert_eq!(get(&result.ini, section, "MAX_LIMIT"), Some("90"));
+    }
+}
+
+#[test]
+fn wrapping_rejects_conflicting_travel_or_invalid_placement() {
+    for (count, field, value) in [
+        (5, "C.wrappedRotary", "1"),
+        (5, "C.wrappedRotary", "true"),
+        (4, "C.wrappedRotary", "1"),
+        (5, "B.wrappedRotary", "1"),
+        (5, "X.wrappedRotary", "1"),
+    ] {
+        let mut settings = defaults();
+        settings.change(count, changes(&[(field, value)])).unwrap();
+        assert!(settings.render(count).is_err());
+    }
+    for field in [
+        "measuredTravel",
+        "estimatedTravel",
+        "min",
+        "max",
+        "angleMin",
+        "angleMax",
+    ] {
+        let mut settings = defaults();
+        wrap_c(&mut settings);
+        settings
+            .change(5, changes(&[(&format!("C.{field}"), "90")]))
+            .unwrap();
+        assert!(settings.render(5).is_err());
+    }
+}
+
 #[test]
 fn requested_speed_is_optional_and_never_controls_motion() {
     let mut s = with_mesa();
@@ -521,6 +600,14 @@ fn live_profile_is_gated_and_wires_each_step_generator_once() {
         crate::ini::get(&output.ini, "BETTERCNC_HOMING", "MOTOR_DIRECTIONS_VERIFIED"),
         Some("YES")
     );
+    wrap_c(&mut settings);
+    let wrapped = settings.render(5).unwrap();
+    assert_eq!(wrapped.hal, output.hal);
+    assert_eq!(
+        crate::ini::get(&wrapped.ini, "JOINT_4", "MAX_VELOCITY"),
+        Some("5")
+    );
+    assert_eq!(crate::ini::get(&wrapped.ini, "JOINT_4", "MAX_LIMIT"), None);
     settings.change(5, changes(&[("X.maxFeed", "60")])).unwrap();
     assert!(settings.render(5).is_err());
 }

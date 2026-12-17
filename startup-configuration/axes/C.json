@@ -4,6 +4,7 @@
     "acceleration": "2"
   },
   "5": {
+    "wrappedRotary": "0",
     "maxFeed": "30",
     "acceleration": "2",
     "measuredTravel": "180",

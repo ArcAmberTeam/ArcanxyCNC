@@ -178,11 +178,19 @@ pub(crate) fn fields(name: &str, installed: bool) -> Vec<Hint> {
         .iter()
         .copied()
         .chain(["drive"])
+        .chain((name == "axes/C.json").then_some("wrappedRotary"))
         .filter_map(|key| {
             if motor_field(key) != motors {
                 return None;
             }
             let detail = match key {
+                "wrappedRotary" => {
+                    return Some(hint(
+                        key,
+                        "五轴 C · 0 保留限位，1 连续旋转并手动回零，需移除行程和上下限",
+                        "\"0\"",
+                    ));
+                }
                 "min" if rotary => "软限位下限 · °",
                 "max" if rotary => "软限位上限 · °",
                 "min" => "软限位下限 · mm",
@@ -220,6 +228,14 @@ mod tests {
         let linear = fields("axes/X.json", false);
         let rotary = fields("axes/B.json", false);
         let motor = fields("motors.json", false);
+        assert!(fields("axes/C.json", false)
+            .iter()
+            .any(|h| h.key == "wrappedRotary"));
+        assert!(!rotary
+            .iter()
+            .chain(&linear)
+            .chain(&motor)
+            .any(|h| h.key == "wrappedRotary"));
         assert!(!linear.iter().any(|h| h.key == "angleMin"));
         assert!(rotary.iter().any(|h| h.key == "angleMin"));
         for (list, unit) in [(&linear, "mm/min"), (&rotary, "°/min")] {

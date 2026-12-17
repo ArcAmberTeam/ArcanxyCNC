@@ -740,8 +740,9 @@ class StagedHomingTests(unittest.TestCase):
         controller.stop_jog()
         self.assertEqual(vendor.calls[-1][1][0], vendor.JOG_STOP)
 
-    def pending(self):
-        vendor = z_first_profile()
+    def pending(self, vendor=None):
+        if vendor is None:
+            vendor = z_first_profile()
         controller = Controller(module=vendor)
         self.assertTrue(controller.dispatch("machine.power-and-home", {"clearanceConfirmed": True}))
         self.assertEqual(vendor.calls, [("unhome", (-1,))])
@@ -761,6 +762,57 @@ class StagedHomingTests(unittest.TestCase):
         self.assertFalse(s["capabilities"]["program.run"])
         self.assertFalse(s["capabilities"]["program.home-and-run"])
         return vendor, controller
+
+    def wrapped_profile(self):
+        vendor = z_first_profile()
+        values = vendor.ini_values
+        values["AXIS_C", "WRAPPED_ROTARY"] = "1"
+        values["AXIS_C", "TYPE"] = "ANGULAR"
+        del values["AXIS_C", "MEASURED_TRAVEL_DEG"]
+        for section in ("AXIS_C", "JOINT_4"):
+            for field in ("MIN_LIMIT", "MAX_LIMIT"):
+                del values[section, field]
+        return vendor
+
+    def test_wrapped_c_still_requires_manual_confirmation_after_xyz(self):
+        vendor, controller = self.pending(self.wrapped_profile())
+        status = controller.poll()
+        self.assertIsNone(status["axisLimits"]["C"]["min"])
+        self.assertIsNone(status["axisLimits"]["C"]["max"])
+        self.assertTrue(status["axisLimits"]["C"]["wrappedRotary"])
+        self.assertNotIn("wrappedRotary", status["axisLimits"]["B"])
+        self.assertEqual(status["axisLimits"]["B"]["min"], -90)
+        self.assertTrue(controller.dispatch("machine.manual-home-confirm", {"confirmed": True}))
+        for joint in (3, 4):
+            self.assertEqual(vendor.calls[-1], ("home", (joint,)))
+            vendor.confirm()
+            status = controller.poll()
+            self.assertEqual(status["homeAllHomed"], joint == 4)
+
+    def test_wrapped_c_rejects_mixed_limits_bad_flags_and_search(self):
+        for section, field, value in [
+            ("AXIS_C", "WRAPPED_ROTARY", "0"),
+            ("AXIS_C", "WRAPPED_ROTARY", "2"),
+            ("AXIS_C", "TYPE", "LINEAR"),
+            ("AXIS_C", "MEASURED_TRAVEL_DEG", "180"),
+            ("AXIS_C", "MAX_LIMIT", "90"),
+            ("JOINT_4", "MIN_LIMIT", "-90"),
+            ("JOINT_4", "HOME_SEARCH_VEL", "1"),
+            ("JOINT_4", "HOME_SEQUENCE", "2"),
+            ("JOINT_4", "WRAPPED_ROTARY", "1"),
+            ("AXIS_B", "WRAPPED_ROTARY", "1"),
+            ("JOINT_3", "MIN_LIMIT", "-180"),
+            ("AXIS_X", "WRAPPED_ROTARY", "1"),
+        ]:
+            with self.subTest(section=section, field=field, value=value):
+                vendor = self.wrapped_profile()
+                vendor.ini_values[section, field] = value
+                controller = Controller(module=vendor)
+                self.assertFalse(controller.poll()["homingConfigured"])
+                self.assertFalse(
+                    controller.dispatch("machine.power-and-home", {"clearanceConfirmed": True})
+                )
+                self.assertFalse(vendor.calls)
 
     def test_rotary_confirmation_requires_idle_then_observes_each_ack(self):
         vendor, controller = self.pending()

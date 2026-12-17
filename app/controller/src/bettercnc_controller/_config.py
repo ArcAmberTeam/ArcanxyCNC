@@ -58,6 +58,8 @@ class Configuration:
                 "max": self.number(section, "MAX_LIMIT"),
                 "maxVelocity": self.number(section, "MAX_VELOCITY"),
             }
+            if axis == "C" and self.get(section, "WRAPPED_ROTARY") == "1":
+                self.axis_limits[axis]["wrappedRotary"] = True
         for joint in range(self.joints):
             section = "JOINT_" + str(joint)
             self.joint_limits[joint] = self.number(section, "MAX_VELOCITY")
@@ -263,6 +265,14 @@ class Configuration:
         for joint, axis in enumerate(layout):
             key = f"JOINT_{joint}"
             rotary = joint >= 3
+            coord = f"AXIS_{axis}"
+            wrapped = self.get(coord, "WRAPPED_ROTARY")
+            if (
+                wrapped not in (None, "0", "1")
+                or self.get(key, "WRAPPED_ROTARY") is not None
+                or (wrapped == "1" and (layout != "XYZBC" or axis != "C"))
+            ):
+                return f"回零未配置：{axis} 轴连续旋转配置无效"
             if (
                 self.get(key, "TYPE") != ("ANGULAR" if rotary else "LINEAR")
                 or not self.number(key, "STEP_SCALE")
@@ -282,9 +292,23 @@ class Configuration:
                     or self.number(key, "HOME_LATCH_VEL") != 0
                     or self.number(key, "HOME_OFFSET") != 0
                     or self.get(key, "HOME_IGNORE_LIMITS") not in (None, "NO")
-                    or self.number(f"AXIS_{axis}", "MEASURED_TRAVEL_DEG") != 180
                 ):
                     return f"回零未配置：{axis} 轴必须排除自动搜索并在当前位置置零"
+                if wrapped == "1":
+                    if self.get(coord, "TYPE") != "ANGULAR" or any(
+                        self.get(target, field) is not None
+                        for target in (key, coord)
+                        for field in (
+                            "MIN_LIMIT",
+                            "MAX_LIMIT",
+                            "MEASURED_TRAVEL_DEG",
+                            "ESTIMATED_TRAVEL",
+                        )
+                    ):
+                        return "回零未配置：连续旋转的 C 轴须为角度轴且不设行程或上下限"
+                    continue
+                if self.number(coord, "MEASURED_TRAVEL_DEG") != 180:
+                    return f"回零未配置：{axis} 轴总行程应为 180°"
                 limits = (-90, 90)
             else:
                 travel = self.number(section, f"TRAVEL_{axis}_MM")

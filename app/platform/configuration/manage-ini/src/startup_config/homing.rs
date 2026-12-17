@@ -106,6 +106,10 @@ fn home_values(text: &mut String, joint: &str, sequence: &str, offset: &str) -> 
     Ok(())
 }
 
+pub(super) fn wrapped_c(text: &str, axis: char) -> bool {
+    axis == 'C' && ini::get(text, "AXIS_C", "WRAPPED_ROTARY") == Some("1")
+}
+
 //--------//
 // BEGIN: HomingPlan
 impl Profile {
@@ -134,6 +138,22 @@ impl Profile {
             }
             if self.zhulong_z_first.is_some() {
                 let section = format!("AXIS_{axis}");
+                if wrapped_c(text, axis) {
+                    require(
+                        [
+                            "ESTIMATED_TRAVEL",
+                            "MEASURED_TRAVEL_DEG",
+                            "MIN_LIMIT",
+                            "MAX_LIMIT",
+                        ]
+                        .iter()
+                        .all(|key| ini::get(text, &section, key).is_none())
+                            && ini::get(text, &joint, "MIN_LIMIT").is_none()
+                            && ini::get(text, &joint, "MAX_LIMIT").is_none(),
+                        "连续旋转的 C 轴请移除行程、min/max 和 angleMin/angleMax",
+                    )?;
+                    continue;
+                }
                 require(
                     number(text, &section, "MEASURED_TRAVEL_DEG")? == 180.0,
                     "旋转轴总行程应为 180°",
