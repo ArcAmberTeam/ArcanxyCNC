@@ -286,6 +286,10 @@ class Controller:
         if name == "connected":
             return
         self._require(s["powered"] and not s["estop"], "必须先解除急停并开启机床电源")
+        if name == "jog" and self._config.commissioning_jog:
+            self._require(
+                self._jog_setup_clear(), "低速调试需要未回零的关节模式、无报警和限位、主轴停止"
+            )
         if name in ("idle", "homedIdle", "jog"):
             self._require(not s["busy"] and not self._jogs, "机床必须空闲")
         if name in ("homedIdle", "homed"):
@@ -465,6 +469,18 @@ class Controller:
         }
         try:
             self._guard("connected")
+            if self._config.commissioning_jog:
+                self._require(
+                    action
+                    in (
+                        "machine.estop",
+                        "machine.power",
+                        "program.stop",
+                        "spindle.stop",
+                        "jog.start",
+                    ),
+                    "低速调试仅允许长按点动和安全操作",
+                )
             emergency = (
                 action in ("program.stop", "spindle.stop")
                 or action == "machine.estop"
@@ -562,6 +578,19 @@ class Controller:
 
     def _automatic_axes_ready(self):
         return all(self._snapshot["homed"][j] for j in self._config.home_all_joints)
+
+    def _jog_setup_clear(self):
+        s = self._snapshot
+        return (
+            s["connected"]
+            and s["motionMode"] == "joint"
+            and len(s["homed"]) == 5
+            and not any(s["homed"])
+            and not s["limitOverride"]
+            and s["spindleDirection"] == 0
+            and self._stat.joints == 5
+            and self._switches_clear()
+        )
 
     def _switches_clear(self):
         return not any(
@@ -783,6 +812,8 @@ class Controller:
         if action == "machine.power":
             enabled = self._boolean(payload, s["powered"])
             self._require(not enabled or not s["estop"], "急停未解除，不能开启电源")
+            if enabled and config.commissioning_jog:
+                self._require(self._jog_setup_clear(), "请先检查调试状态、限位和驱动报警")
             target = self._constant("STATE_ON" if enabled else "STATE_OFF")
             return [self._step("state", target, expected=lambda: self._stat.task_state == target)]
         if action == "machine.manual-home-confirm":
@@ -943,7 +974,10 @@ class Controller:
             return steps
         if action in ("jog.start", "machine.jog-plus", "machine.jog-minus"):
             self._guard("jog")
-            self._require(not config.z_first or config.can_home_all(), config.homing_message)
+            self._require(
+                not config.z_first or config.commissioning_jog or config.can_home_all(),
+                config.homing_message,
+            )
             direction = (
                 payload.get("direction")
                 if action == "jog.start"
@@ -982,6 +1016,11 @@ class Controller:
             velocity = self._number(payload.get("velocity"), "点动速度 (机床单位/秒)", 0, limit)
             self._require(velocity > 0, "点动速度必须大于零")
             increment = self._number(payload.get("increment", 0), "点动步距", 0)
+            if config.commissioning_jog:
+                self._require(
+                    not world and not explicit_joint and not increment and velocity <= 0.5,
+                    "低速调试只允许按轴长按点动，速度上限 0.5 mm/s 或 0.5°/s",
+                )
             self._require(
                 payload.get("manualHoming", False) is bool(self._manual_pending),
                 "手动回零阶段已变化，拒绝过期点动",
@@ -1379,6 +1418,19 @@ class Controller:
             and (not self._config.z_first or home_all_ready)
         )
         caps["machine.jog-plus"] = caps["machine.jog-minus"] = caps["jog.start"] and not manual
+        if self._config and self._config.commissioning_jog:
+            for name in caps:
+                if name not in (
+                    "machine.estop",
+                    "machine.power",
+                    "program.stop",
+                    "spindle.stop",
+                    "jog.stop",
+                ):
+                    caps[name] = False
+            clear = connected and self._jog_setup_clear()
+            caps["machine.power"] = caps["machine.power"] and (s["powered"] or clear)
+            caps["jog.start"] = idle and free and clear
         return caps
 
 

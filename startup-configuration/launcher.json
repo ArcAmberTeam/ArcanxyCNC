@@ -1,6 +1,14 @@
 {
   "schema_version": 1,
   "mode": "setup",
+  "verification": {
+    "safety_chain": false,
+    "switch_inputs": false,
+    "drive_wiring_and_scale": false,
+    "motor_mapping": false,
+    "motor_directions": false,
+    "homing_speeds": false
+  },
   "selected_axis_count": 3,
   "profiles": {
     "3": {

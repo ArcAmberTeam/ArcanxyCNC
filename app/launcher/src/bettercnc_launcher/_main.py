@@ -8,7 +8,7 @@ from pathlib import Path
 
 from bettercnc_error_records import install_exception_hooks, report
 
-from ._autostart import run_kiosk_session, start_session
+from ._autostart import GENERATED, run_kiosk_session, start_session
 from ._config import load
 from ._configuration_lease import configuration_lease
 from ._supervisor import RecoveryBlocked, Runtime
@@ -32,6 +32,37 @@ def _setup_status():
     return status
 
 
+def _run_generated(args):
+    with configuration_lease(GENERATED, None):
+        status = _setup_status()
+        if status.get("runtime") not in ("jog", "ready") or status.get("selected_axis_count") != 5:
+            raise ValueError("未通过五轴运行配置校验")
+        if Path("/sys/kernel/realtime").read_text().strip() != "1":
+            raise ValueError("实机运行需要实时内核")
+        subprocess.run(
+            ["/usr/sbin/betterlinuxcnc-appliance", "verify-homing"], check=True, timeout=60
+        )
+        config = load(GENERATED)
+        if args.check:
+            print(
+                json.dumps(
+                    {**config.plan(), "runtime": status["runtime"]}, ensure_ascii=False, indent=2
+                )
+            )
+            return 0
+        if os.getuid() == 0:
+            raise ValueError("实机启动需要普通操作账户")
+        os.umask(0o077)
+        for name in ("linuxcnc.var", "tool.tbl"):
+            path = Path("/var/lib/betterlinuxcnc/machine") / name
+            try:
+                path.touch(mode=0o600, exist_ok=False)
+            except FileExistsError:
+                if path.is_symlink() or not path.is_file() or path.stat().st_uid != os.getuid():
+                    raise ValueError(f"机床数据文件无效：{path}") from None
+        return Runtime(config, keep_alive=not args.once).run()
+
+
 def main(argv=None):
     install_exception_hooks("launcher")
     parser = argparse.ArgumentParser(description="BetterLinuxCNC 标准库启动编排")
@@ -52,9 +83,15 @@ def main(argv=None):
         if args.session_start:
             return start_session()
         path = args.config or Path.cwd() / "launcher.json"
+        if path.absolute() == GENERATED or path.resolve() == GENERATED:
+            if args.ini:
+                raise ValueError("生成的机床配置不能覆盖 INI 路径")
+            return _run_generated(args)
         use_setup = path in (MACHINE, SETUP) or (args.config is None and not os.path.lexists(path))
         if not args.ini and use_setup and not os.path.lexists(MACHINE) and SETUP.is_file():
             status = _setup_status()
+            if status.get("runtime") in ("jog", "ready"):
+                return _run_generated(args)
             if args.check:
                 print(json.dumps(status, ensure_ascii=False, indent=2))
                 return 0

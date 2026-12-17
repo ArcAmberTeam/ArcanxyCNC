@@ -33,7 +33,30 @@ pub(crate) fn fields(name: &str, installed: bool) -> Vec<Hint> {
             return vec![
                 hint("selected_axis_count", "轴方案 · 3 / 4 / 5", "3"),
                 hint("schema_version", "配置格式版本 · 1", "1"),
-                hint("mode", "离线配置模式", "\"setup\""),
+                hint(
+                    "mode",
+                    "setup 离线配置 / jog 低速长按点动 / ready 已验收可回零",
+                    "\"setup\"",
+                ),
+                hint(
+                    "verification",
+                    "现场验收 · 仅填写已实测的项目",
+                    r#"{"safety_chain":false,"switch_inputs":false,"drive_wiring_and_scale":false,"motor_mapping":false,"motor_directions":false,"homing_speeds":false}"#,
+                ),
+                hint(
+                    "safety_chain",
+                    "已验证独立硬件急停、主轴隔离与 Z 防坠",
+                    "false",
+                ),
+                hint("switch_inputs", "已逐一核实六个限位的输入和极性", "false"),
+                hint(
+                    "drive_wiring_and_scale",
+                    "已核实驱动接线、脉冲时序及各轴当量",
+                    "false",
+                ),
+                hint("motor_mapping", "已逐轴点动核实通道和实际距离", "false"),
+                hint("motor_directions", "已逐轴核实正负方向", "false"),
+                hint("homing_speeds", "已核实行程、寻零速度和制动余量", "false"),
                 hint("profiles", "轴方案与生成文件", "{}"),
                 hint("axis_files", "各轴 JSON 路径", "{}"),
                 hint("motors", "电机参数文件", "\"motors.json\""),

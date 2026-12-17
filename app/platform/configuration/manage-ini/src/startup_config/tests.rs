@@ -416,3 +416,64 @@ fn external_stop_never_silently_falls_back_to_software() {
     settings.launcher.estop = "../estop.json".into();
     assert!(settings.validate_layout().is_err());
 }
+
+#[test]
+fn live_profile_is_gated_and_wires_each_step_generator_once() {
+    let mut settings = defaults();
+    settings
+        .change(
+            5,
+            changes(&[
+                ("mesa.model", "7i92"),
+                ("mesa.address", "192.0.2.9"),
+                ("mesa.stepgens", "5"),
+            ]),
+        )
+        .unwrap();
+    settings.launcher.mode = "jog".into();
+    assert!(settings.render(5).is_err());
+    let v = &mut settings.launcher.verification;
+    v.safety_chain = true;
+    v.switch_inputs = true;
+    v.drive_wiring_and_scale = true;
+    for axis in "XYZBC".chars() {
+        assert!(settings.render(5).is_err());
+        settings
+            .change(5, changes(&[(&format!("{axis}.scale"), "320")]))
+            .unwrap();
+    }
+    let output = settings.render(5).unwrap();
+    assert!(output.hal.contains("motion.homing-inhibit true"));
+    assert!(output.hal.ends_with("addf hm2_7i92.0.write servo-thread\n"));
+    assert_eq!(output.hal.matches(".position-cmd").count(), 5);
+    for i in 0..5 {
+        let pin = format!("hm2_7i92.0.stepgen.{i:02}");
+        for pair in [
+            format!("joint.{i}.motor-pos-cmd => {pin}.position-cmd"),
+            format!("{pin}.position-fb => joint.{i}.motor-pos-fb"),
+            format!("joint.{i}.amp-enable-out => {pin}.enable"),
+        ] {
+            assert_eq!(output.hal.matches(&pair).count(), 1);
+        }
+        assert_eq!(
+            ini::get(&output.ini, &format!("JOINT_{i}"), "MAX_VELOCITY"),
+            Some("0.5")
+        );
+    }
+    assert!(!settings.render(3).unwrap().hal.contains(".position-cmd"));
+    settings.launcher.mode = "ready".into();
+    assert!(settings.render(5).is_err());
+    let v = &mut settings.launcher.verification;
+    v.motor_mapping = true;
+    v.motor_directions = true;
+    v.homing_speeds = true;
+    let output = settings.render(5).unwrap();
+    assert!(output.hal.contains("motion.homing-inhibit false"));
+    assert_eq!(ini::get(&output.ini, "JOINT_2", "MAX_VELOCITY"), Some("2"));
+    assert_eq!(
+        ini::get(&output.ini, "BETTERCNC_HOMING", "MOTOR_DIRECTIONS_VERIFIED"),
+        Some("YES")
+    );
+    settings.change(5, changes(&[("X.maxFeed", "60")])).unwrap();
+    assert!(settings.render(5).is_err());
+}

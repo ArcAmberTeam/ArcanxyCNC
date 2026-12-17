@@ -305,7 +305,11 @@ class InstallationTests(unittest.TestCase):
             parser.read(unit)
             self.assertEqual(parser["Service"]["Restart"], "on-failure")
             self.assertEqual(
-                parser["Unit"]["ConditionPathExists"], "/etc/betterlinuxcnc/launcher.json"
+                parser["Unit"]["ConditionPathExists"], "|/etc/betterlinuxcnc/launcher.json"
+            )
+            self.assertEqual(
+                parser["Unit"]["ConditionFileNotEmpty"],
+                "|/etc/betterlinuxcnc/startup-configuration/generated/runtime.json",
             )
             self.assertIn("SIGKILL", parser["Service"]["RestartPreventExitStatus"])
             self.assertIn("78", parser["Service"]["RestartPreventExitStatus"])

@@ -1,7 +1,8 @@
 [Unit]
 Description=BetterLinuxCNC process orchestration
 PartOf=graphical-session.target
-ConditionPathExists=@BETTERCNC_PROJECT_DIR@/launcher.json
+ConditionPathExists=|@BETTERCNC_PROJECT_DIR@/launcher.json
+ConditionFileNotEmpty=|@BETTERCNC_PROJECT_DIR@/startup-configuration/generated/runtime.json
 StartLimitIntervalSec=0
 
 [Service]

@@ -13,9 +13,18 @@ pub(super) struct Rendered {
 }
 
 impl Mesa {
-    fn header(&self, values: &mut Values, switches: bool, inactive: bool) -> io::Result<String> {
-        let mut hal =
-            String::from("# Commissioning only. No motor enable or command connections.\n");
+    fn header(
+        &self,
+        values: &mut Values,
+        switches: bool,
+        inactive: bool,
+        running: bool,
+    ) -> io::Result<String> {
+        let mut hal = String::from(if running {
+            "# Open loop. Step generator feedback does not measure shaft motion.\n"
+        } else {
+            "# Commissioning only. No motor enable or command connections.\n"
+        });
         if let Some(model) = &self.model {
             require(model == "7i92", "当前机床模板仅支持 Mesa 7i92")?;
             values.insert("mesa.model".into(), model.clone());
@@ -39,7 +48,13 @@ impl Mesa {
         if inactive {
             hal.push_str("# This inactive profile needs more step generators.\n");
         } else if let (Some(_), Some(ip), Some(n)) = (&self.model, self.address, self.stepgens) {
-            let encoders = if switches { " num_encoders=0" } else { "" };
+            let encoders = if running {
+                " num_encoders=0 num_pwmgens=0"
+            } else if switches {
+                " num_encoders=0"
+            } else {
+                ""
+            };
             hal.push_str(&format!(
                 "loadrt hostmot2\nloadrt hm2_eth board_ip=\"{ip}\" config=\"num_stepgens={n}{encoders}\"\n"
             ));
@@ -82,7 +97,8 @@ impl Settings {
             !self.estop.uses_gpio() || ready || inactive,
             "启用 Mesa 外置急停前，请先配置控制卡型号、地址和通道数量",
         )?;
-        let mut hal = self.mesa.header(&mut fields, switches, inactive)?;
+        let running = self.running(count, ready)?;
+        let mut hal = self.mesa.header(&mut fields, switches, inactive, running)?;
         let mut used = BTreeSet::new();
         for (joint, letter) in layout.chars().enumerate() {
             let axis = letter.to_string();
@@ -143,7 +159,12 @@ impl Settings {
             }
             hal.push_str("\nloadrt [KINS]KINEMATICS\n\
                 loadrt [EMCMOT]EMCMOT servo_period_nsec=[EMCMOT]SERVO_PERIOD num_joints=[KINS]JOINTS\n\
-                setp motion.homing-inhibit true\naddf hm2_7i92.0.read servo-thread\n");
+                addf hm2_7i92.0.read servo-thread\n");
+            hal.push_str(if running && self.launcher.mode == "ready" {
+                "setp motion.homing-inhibit false\n"
+            } else {
+                "setp motion.homing-inhibit true\n"
+            });
         }
         self.estop.render(&mut text, &mut hal, ready)?;
         profile.homing(
@@ -157,6 +178,13 @@ impl Settings {
             );
         }
         fields.extend(axis_parameters::values(&text, count)?);
+        if running {
+            self.prepare_runtime(&mut text)?;
+            hal.push_str(
+                "setp hm2_7i92.0.watchdog.timeout_ns 5000000\n\
+                net mesa-link-fault hm2_7i92.0.packet-error\n",
+            );
+        }
         for (joint, letter) in layout.chars().enumerate() {
             let section = format!("JOINT_{joint}");
             let get = |key| {
@@ -182,8 +210,18 @@ impl Settings {
             ) {
                 let channel = channel.parse::<u8>().map_err(io::Error::other)?;
                 let pin = format!("hm2_{model}.0.stepgen.{channel:02}");
-                hal.push_str(&format!("setp {pin}.position-scale {scale}\nsetp {pin}.maxvel {speed}\nsetp {pin}.maxaccel {acceleration}\n"));
+                hal.push_str(&format!("setp {pin}.position-scale {scale}\n"));
+                if running {
+                    super::runtime::connect(&mut hal, joint, &pin, speed, acceleration)?;
+                } else {
+                    hal.push_str(&format!(
+                        "setp {pin}.maxvel {speed}\nsetp {pin}.maxaccel {acceleration}\n"
+                    ));
+                }
             }
+        }
+        if running {
+            hal.push_str("addf hm2_7i92.0.write servo-thread\n");
         }
         Ok(Rendered {
             ini: text,

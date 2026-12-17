@@ -7,6 +7,17 @@ import shutil
 import signal
 import subprocess
 import time
+from pathlib import Path
+
+GENERATED = Path("/etc/betterlinuxcnc/startup-configuration/generated/runtime.json")
+
+
+def _generation():
+    try:
+        info = GENERATED.stat()
+        return info.st_ino, info.st_mtime_ns
+    except FileNotFoundError:
+        return None
 
 
 def _start_status_page(stop_requested):
@@ -106,11 +117,17 @@ def _keep_display_visible():
 
 
 def _run_setup_desktop(stop_requested):
-    """Keep the frontend available on an unconfigured machine until logout."""
+    """Only retire the offline window after a complete runtime has been published."""
     while not stop_requested():
+        if _generation() is not None:
+            return
         with subprocess.Popen(["betterlinuxcnc", "--kiosk", "--fullscreen"]) as desktop:
             try:
                 while not stop_requested() and desktop.poll() is None:
+                    if _generation() is not None:
+                        time.sleep(1)
+                        if _generation() is not None:
+                            return
                     time.sleep(0.25)
             finally:
                 _stop_display(desktop)
@@ -141,9 +158,12 @@ def run_kiosk_session(config_path):
             _keep_display_visible()
         except (subprocess.SubprocessError, OSError, ValueError) as error:
             print(f"无法关闭显示器自动节能：{error}", flush=True)
-        if config_path is None or not config_path.is_file():
+        generated = config_path is None or not config_path.is_file()
+        if generated:
             _run_setup_desktop(lambda: stopping)
-            return 0
+            if stopping:
+                return 0
+        generation = _generation() if generated else None
         try:
             status_page = _start_status_page(lambda: stopping)
         except (subprocess.SubprocessError, OSError, ValueError, RuntimeError) as error:
@@ -161,6 +181,19 @@ def run_kiosk_session(config_path):
         # container neither restarts the service nor sends machine commands.
         while not stopping:
             time.sleep(0.25)
+            if generated and _generation() != generation:
+                # The root broker publishes a generation only with the stack stopped.
+                # Never restart for a service exit or a stale marker.
+                if _generation() is None:
+                    _stop_display(status_page)
+                    status_page = None
+                    _run_setup_desktop(lambda: stopping)
+                generation = _generation()
+                if not stopping and generation is not None:
+                    try:
+                        start_session(kiosk=True)
+                    except (subprocess.SubprocessError, OSError, ValueError) as error:
+                        print(f"CNC 启动失败：{error}", flush=True)
         return 0
     finally:
         _stop_display(status_page)

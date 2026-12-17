@@ -562,6 +562,41 @@ with socket.socket(socket.AF_UNIX) as connection:
         verify_pa_editor(helper)
         require(json.loads((root / "axes/X.json").read_text()) == values, "Editor discard lost saved values")
         require(not launcher.exists(), "Setup activated a machine")
+        # Exercise the installed writer and read-only preflight without loading a driver.
+        doc = request({"operation": "read_json", "target": "launcher.json"})
+        profile = json.loads(doc["content"])
+        runtime = root / "generated/runtime.json"
+        def activate(mode, revision):
+            profile["mode"] = mode
+            return request({"operation": "save_json", "target": "launcher.json",
+                            "revision": revision, "content": json.dumps(profile)})
+
+        require("error" in activate("jog", doc["revision"]), "Incomplete settings accepted")
+        require(not runtime.exists(), "Rejected activation left a runtime behind")
+        result = request({"operation": "save", "count": 5, "revision": doc["revision"],
+                          "changes": {axis + ".scale": "320" for axis in "YZBC"}})
+        profile["verification"].update(safety_chain=True, switch_inputs=True, drive_wiring_and_scale=True)
+        result = activate("jog", result["revision"])
+        require("error" not in result, f"Jog configuration failed: {result}")
+        require(json.loads(runtime.read_text()) == {"ini": "axis-5.ini"}, "Unexpected runtime entry")
+        require("motion.homing-inhibit true" in generated.read_text(), "Jog session allows homing")
+        require("error" in activate("ready", result["revision"]), "Unreviewed homing accepted")
+        profile["verification"].update(motor_mapping=True, motor_directions=True, homing_speeds=True)
+        result = activate("ready", result["revision"])
+        require("error" not in result, f"Reviewed configuration failed: {result}")
+        require(json.loads(run("runuser", "-u", "linuxcnc", "--", helper, "status").stdout)["runtime"]
+                == "ready", "Operator preflight rejected the generated runtime")
+        require("motion.homing-inhibit false" in generated.read_text(), "Reviewed homing still inhibited")
+        require("joint.0.motor-pos-cmd => hm2_7i92.0.stepgen.02.position-cmd" in generated.read_text(),
+                "Command path lost remapped X channel")
+        require("error" in request({"operation": "save", "count": 5, "revision": result["revision"],
+                                    "changes": {"Y.scale": "150"}}), "Stale verification survived an edit")
+        generated.write_text(generated.read_text() + "# drift\n")
+        require(subprocess.run([helper, "status"], capture_output=True).returncode != 0,
+                "The generated HAL was not verified")
+        profile["verification"] = dict.fromkeys(profile["verification"], False)
+        require("error" not in activate("setup", result["revision"]), "Could not return to setup")
+        require(not runtime.exists() and ".position-cmd" not in generated.read_text(), "Runtime retained")
     finally:
         launcher.write_bytes(saved)
 

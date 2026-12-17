@@ -139,14 +139,20 @@ fn context(allow_setup: bool) -> Result<(Manager, PathBuf, u32)> {
         let setup: serde_json::Value = serde_json::from_slice(&trusted_read(Path::new(
             "/etc/betterlinuxcnc/startup-configuration/launcher.json",
         ))?)?;
+        let runtime = Path::new("/etc/betterlinuxcnc/startup-configuration/generated/runtime.json");
+        let generated = matches!(setup["mode"].as_str(), Some("jog" | "ready"))
+            && setup["selected_axis_count"] == 5
+            && serde_json::from_slice::<serde_json::Value>(&trusted_read(runtime)?)?
+                == serde_json::json!({"ini":"axis-5.ini"});
         if setup["schema_version"] != 1
-            || setup["mode"] != "setup"
+            || (!generated && (setup["mode"] != "setup" || install::present(runtime)?))
             || install::present(Path::new("/etc/betterlinuxcnc/.migration"))?
             || install::present(Path::new("/etc/betterlinuxcnc/machine"))?
-            || !matches!(
-                manager.state(super::system::LAUNCHER)?,
-                UnitState::Stopped | UnitState::Masked
-            )
+            || (!generated
+                && !matches!(
+                    manager.state(super::system::LAUNCHER)?,
+                    UnitState::Stopped | UnitState::Masked
+                ))
         {
             return Err("未确认离线配置状态，拒绝更新".into());
         }
