@@ -90,8 +90,10 @@ async function confirmEmergencyStopReset() {
   </WorkspacePage>
   <ManualHomingDialog v-if="state.manualHomingAxes?.length" :state="state" :error="error" :submitting="submittingHome"
     @start="start" @stop="stop" @finish="finishManualHome" @estop="requestEmergencyStop(true)" />
-  <Dialog v-model:open="confirmReset">
-    <DialogContent class="sm:max-w-sm" :show-close-button="false">
+  <!-- Drop the reset focus trap before a fast controller rejection can open its feedback. -->
+  <Dialog v-if="confirmReset" v-model:open="confirmReset">
+    <DialogContent class="sm:max-w-sm" :show-close-button="false"
+      @close-auto-focus="event => { if (resetPending || showMessage) event.preventDefault() }">
       <DialogTitle>确认解除急停</DialogTitle>
       <DialogDescription>请确认机床无异常、急停原因已排除，人员已离开运动范围。</DialogDescription>
       <DialogFooter>
@@ -101,7 +103,7 @@ async function confirmEmergencyStopReset() {
     </DialogContent>
   </Dialog>
   <Dialog v-model:open="showMessage" :modal="false">
-    <DialogContent :aria-describedby="undefined" class="sm:max-w-sm">
+    <DialogContent :aria-describedby="undefined" class="sm:max-w-sm" @focus-outside.prevent>
       <DialogTitle>{{ message }}</DialogTitle>
       <Button v-if="state.connected && message === '请先选择加工程序'" @click="selectProgram">选择程序</Button>
       <DialogClose as-child><Button class="justify-self-end">确定</Button></DialogClose>

@@ -123,7 +123,9 @@ test('sandboxed desktop bridge sends real framed requests and stops on release a
     commandState = 'unknown'
     const blocked = page.getByRole('dialog', { name: /机床仍处于急停/ })
     await expect(blocked).toContainText('请检查外部急停输入')
+    await expect(resetDialog).toHaveCount(0)
     await blocked.getByRole('button', { name: '确定' }).click()
+    await expect(blocked).toBeHidden()
     await expect(reset).toBeEnabled()
     externalEstop = false
     await reset.click()
