@@ -13,7 +13,7 @@ pub(super) struct Rendered {
 }
 
 impl Mesa {
-    fn header(&self, values: &mut Values) -> io::Result<String> {
+    fn header(&self, values: &mut Values, switches: bool) -> io::Result<String> {
         let mut hal =
             String::from("# Commissioning parameters only. No enable or motion connections.\n");
         if let Some(model) = &self.model {
@@ -37,8 +37,9 @@ impl Mesa {
             values.insert("mesa.stepgens".into(), n.to_string());
         }
         if let (Some(_), Some(ip), Some(n)) = (&self.model, self.address, self.stepgens) {
+            let encoders = if switches { " num_encoders=0" } else { "" };
             hal.push_str(&format!(
-                "loadrt hostmot2\nloadrt hm2_eth board_ip=\"{ip}\" config=\"num_stepgens={n}\"\n"
+                "loadrt hostmot2\nloadrt hm2_eth board_ip=\"{ip}\" config=\"num_stepgens={n}{encoders}\"\n"
             ));
         } else {
             hal.push_str("# Mesa model, board address or channel count is not configured.\n");
@@ -66,7 +67,9 @@ impl Settings {
         );
         let mut changes = Values::new();
         let mut fields = Values::new();
-        let mut hal = self.mesa.header(&mut fields)?;
+        let mut hal = self
+            .mesa
+            .header(&mut fields, profile.zhulong_z_first.is_some())?;
         let mut used = BTreeSet::new();
         for (joint, letter) in layout.chars().enumerate() {
             let axis = letter.to_string();
@@ -119,6 +122,13 @@ impl Settings {
             }
         }
         text = axis_parameters::edit(&text, count, &changes)?;
+        profile.homing(
+            &mut text,
+            &mut hal,
+            self.mesa.model.is_some()
+                && self.mesa.address.is_some()
+                && self.mesa.stepgens.is_some(),
+        )?;
         fields.extend(axis_parameters::values(&text, count)?);
         for (joint, letter) in layout.chars().enumerate() {
             let section = format!("JOINT_{joint}");

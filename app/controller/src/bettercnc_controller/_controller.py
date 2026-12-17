@@ -56,6 +56,7 @@ class Controller:
         self._action = ""
         self._error_context = {}
         self._jogs = set()
+        self._manual_pending = ""
         self._errors = deque(maxlen=100)
         self._command_state = "idle"
         self._command_message = ""
@@ -78,6 +79,12 @@ class Controller:
             and state in ("completed", "error", "unknown")
         ):
             self._update_cam(self._cam_job, state, message)
+        if state == "completed" and self._action in ("machine.power-and-home", "machine.home-all"):
+            if self._config and self._config.manual_axes and self._automatic_axes_ready():
+                self._manual_pending = self._config.manual_axes
+                message = "XYZ 已回零，请手动调整旋转轴并确认"
+        if self._action == "machine.manual-home-confirm" and state in ("completed", "unknown"):
+            self._manual_pending = ""
         self._command_state = state
         self._command_message = message
         if state in ("completed", "error", "unknown"):
@@ -86,6 +93,7 @@ class Controller:
 
     def _publish(self):
         self._snapshot.update(
+            manualHomingAxes=list(self._manual_pending),
             camJob=deepcopy(self._cam_job),
             commandState=self._command_state,
             commandMessage=self._command_message,
@@ -124,6 +132,7 @@ class Controller:
             self._command_message = "连接中断；命令结果未知，重连后不会重放"
         self._steps.clear()
         self._jogs.clear()
+        self._manual_pending = ""
         self._stat = self._command = self._error_channel = None
         if self._hal_feedback is not None:
             self._hal_feedback.close()
@@ -162,6 +171,13 @@ class Controller:
             self._snapshot.update(spindleFeedbackRpm=rpm, rtcpGeometry=geometry)
             if not self._snapshot["powered"] or self._snapshot["estop"]:
                 self._jogs.clear()
+            if self._manual_pending and not self._manual_context():
+                self._manual_pending = ""
+                if self._jogs and self._action != "jog.stop":
+                    self.stop_jog()
+                    return self.snapshot
+                if self._steps:
+                    self._result("error", "手动回零条件已变化，取消后续操作")
             if self._config.joints and self._config.joints != self._stat.joints:
                 raise ValueError("INI 与运行中的 joint 数量不一致")
             # Bound work and retained history; only this owner consumes errors.
@@ -172,6 +188,8 @@ class Controller:
                 kind, message = error
                 is_error = kind in (self._constant("NML_ERROR"), self._constant("OPERATOR_ERROR"))
                 self._errors.append({"kind": int(kind), "message": str(message), "error": is_error})
+                if is_error:
+                    self._manual_pending = ""
                 if is_error and not self._steps:
                     report("controller", "native_error", str(message), {"action": self._action})
                 if is_error and self._steps:
@@ -223,6 +241,10 @@ class Controller:
             self._require(s["taskState"] in ("off", "estop-reset"), "机床未就绪")
             self._require(not s["busy"] and not self._jogs, "机床必须空闲")
             return
+        if name == "manualHome":
+            self._guard("homing")
+            self._require(self._manual_context(), "手动回零条件不满足")
+            return
         if name == "homing":
             self._guard("idle")
             self._require(not self._snapshot["limitOverride"], "回零禁止限位覆盖")
@@ -265,6 +287,7 @@ class Controller:
     def _homed(self):
         return bool(
             self._config
+            and not self._manual_pending
             and (not self._config.dedicated_homing or not self._config.homing_message)
             and (
                 (self._config.no_force_homing and not self._config.dedicated_homing)
@@ -446,6 +469,14 @@ class Controller:
                         "收到停止或联锁请求；不再续发加工步骤，请检查实际机床状态",
                     )
                 self._steps.clear()
+            if emergency:
+                self._manual_pending = ""
+            elif self._manual_pending:
+                allowed = ("machine.manual-home-confirm", "machine.manual-home-cancel", "jog.start")
+                self._require(
+                    action in allowed,
+                    "请先完成或取消手动回零",
+                )
             steps = self._plan(action, payload)
             self._steps = deque(steps)
             self._action = action
@@ -518,12 +549,70 @@ class Controller:
             step.phase = "homing"
         return steps
 
+    def _automatic_axes_ready(self):
+        return all(self._snapshot["homed"][j] for j in self._config.home_all_joints)
+
+    def _manual_context(self):
+        s = self._snapshot
+        return bool(
+            self._manual_pending
+            and self._config
+            and self._manual_pending == self._config.manual_axes
+            and self._config.can_home_all()
+            and s["connected"]
+            and s["powered"]
+            and not s["estop"]
+            and s["mode"] == "manual"
+            and (
+                s["motionMode"] == "joint"
+                or (self._action == "machine.manual-home-confirm" and all(s["homed"]))
+            )
+            and self._automatic_axes_ready()
+            and s["angularUnits"] == 1
+            and not s["limitOverride"]
+            and s["spindleDirection"] == 0
+            and not any(
+                j.get("min_hard_limit") or j.get("max_hard_limit") or j.get("fault")
+                for j in self._stat.joint[: self._stat.joints]
+            )
+        )
+
+    def _staged_home(self, steps):
+        self._require(
+            self._snapshot["axes"] == list("XYZ" + self._config.manual_axes),
+            "实机轴与回零方案不匹配",
+        )
+        clear = self._step(
+            "unhome", -1, guard="homing", expected=lambda: not any(self._snapshot["homed"])
+        )
+        clear.phase = "homing"
+        return [*steps, clear, self._home_all_step()]
+
+    def _confirm_manual(self, payload):
+        self._guard("manualHome")
+        self._require(payload.get("confirmed") is True and len(payload) == 1, "请明确确认零点")
+        self._require(not any(self._snapshot["homed"][3:]), "旋转轴状态已改变，请重新回零")
+        steps = []
+        for axis in self._manual_pending:
+            joint = self._config.joint_map[axis][0]
+            step = self._step(
+                "home",
+                joint,
+                guard="manualHome",
+                expected=lambda j=joint: (
+                    all(self._snapshot["homed"][: j + 1]) and not self._snapshot["busy"]
+                ),
+            )
+            step.phase = "homing"
+            steps.append(step)
+        return steps
+
     def _home_all_step(self):
         step = self._step(
             "home",
             -1,
             guard="homing",
-            expected=lambda: self._snapshot["homeAllHomed"] and not self._snapshot["busy"],
+            expected=lambda: self._automatic_axes_ready() and not self._snapshot["busy"],
         )
         step.phase = "homing"
         return step
@@ -681,11 +770,21 @@ class Controller:
             self._require(not enabled or not s["estop"], "急停未解除，不能开启电源")
             target = self._constant("STATE_ON" if enabled else "STATE_OFF")
             return [self._step("state", target, expected=lambda: self._stat.task_state == target)]
-        if action == "machine.power-and-home":
+        if action == "machine.manual-home-confirm":
+            return self._confirm_manual(payload)
+        if action == "machine.manual-home-cancel":
+            self._require(self._manual_pending and not self._jogs, "请先停止点动")
+            self._manual_pending = ""
+            return []
+        if action == "machine.power-and-home" or (config.z_first and action == "machine.home-all"):
             self._cam_idle()
             steps = self._homing_setup(
-                payload.get("clearanceConfirmed"), power_on=True, reset_estop=True
+                payload.get("clearanceConfirmed"),
+                power_on=action == "machine.power-and-home",
+                reset_estop=not config.z_first,
             )
+            if config.z_first:
+                return self._staged_home(steps)
             return [*steps, self._home_all_step()]
         if action == "program.home-and-run":
             path = s["file"]
@@ -822,6 +921,7 @@ class Controller:
             return steps
         if action in ("jog.start", "machine.jog-plus", "machine.jog-minus"):
             self._guard("jog")
+            self._require(not config.z_first or config.can_home_all(), config.homing_message)
             direction = (
                 payload.get("direction")
                 if action == "jog.start"
@@ -860,6 +960,17 @@ class Controller:
             velocity = self._number(payload.get("velocity"), "点动速度 (机床单位/秒)", 0, limit)
             self._require(velocity > 0, "点动速度必须大于零")
             increment = self._number(payload.get("increment", 0), "点动步距", 0)
+            if self._manual_pending:
+                self._guard("manualHome")
+                self._require(
+                    axis is not None
+                    and axis in self._manual_pending
+                    and not world
+                    and not increment
+                    and velocity <= 0.5
+                    and not any(s["homed"][3:]),
+                    "手动回零仅允许旋转轴低速连续点动",
+                )
             guard = "homedIdle" if world else "jog"
             steps = self._mode_steps("manual", guard) + self._motion_steps(
                 "world" if world else "joint", guard
@@ -1135,6 +1246,7 @@ class Controller:
                 or (s["estop"] and not s["powered"] and s["taskState"] == "estop")
             )
             and home_all_ready
+            and not (self._config.z_first and s["estop"])
             and not s["limitOverride"]
             and s["spindleDirection"] == 0
             and not (self._cam_job and self._cam_job["state"] in ACTIVE)
@@ -1212,8 +1324,24 @@ class Controller:
             caps["machine.zero-" + system] = homed_idle and free
         caps["file.save"] = caps["file.open"]
         caps["tooltable.save"] = caps["tool.reload"] and bool(s["toolTablePath"])
-        caps["jog.start"] = idle and free and (s["motionMode"] == "joint" or self._homed())
-        caps["machine.jog-plus"] = caps["machine.jog-minus"] = caps["jog.start"]
+        manual = bool(self._manual_pending)
+        if manual:
+            safety = ("machine.estop", "machine.power", "program.stop", "spindle.stop", "jog.stop")
+            for name in caps:
+                if name not in safety:
+                    caps[name] = False
+        manual_ready = idle and free and self._manual_context() and not any(s["homed"][3:])
+        caps["machine.manual-home-confirm"] = manual_ready
+        caps["machine.manual-home-cancel"] = manual and idle and free
+        caps["jog.start"] = (
+            manual_ready
+            if manual
+            else idle
+            and free
+            and (s["motionMode"] == "joint" or self._homed())
+            and (not self._config.z_first or home_all_ready)
+        )
+        caps["machine.jog-plus"] = caps["machine.jog-minus"] = caps["jog.start"] and not manual
         return caps
 
 

@@ -38,6 +38,16 @@ pub(crate) fn fields(name: &str, installed: bool) -> Vec<Hint> {
                 hint("axis_files", "各轴 JSON 路径", "{}"),
                 hint("motors", "电机参数文件", "\"motors.json\""),
                 hint("mesa", "控制卡参数文件", "\"mesa.json\""),
+                hint(
+                    "Manual-homing",
+                    "方案内手动回零轴 · XYZBC 用 B、C，XYZC 用 C",
+                    r#"["B", "C"]"#,
+                ),
+                hint(
+                    "zhulong_z_first",
+                    "烛龙 V2 · Z 正向完成后 XY 负向同时回零",
+                    r#"{"xy_search_mm_s": 5, "z_search_mm_s": 2}"#,
+                ),
                 hint("axes", "轴顺序 · XYZ / XYZC / XYZBC", "\"\""),
                 hint("ini", "该方案生成的 INI 路径", "\"\""),
                 hint("hal", "该方案生成的 HAL 路径", "\"\""),

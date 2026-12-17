@@ -383,3 +383,28 @@ test('spindle readback is independent of the target and commands use current lim
     { action: 'spindle.reverse', payload: { speed: 700 } },
   ])
 })
+
+test('manual home requires a fresh eligible joint session and an explicit decision', async () => {
+  const { controller, peer, advance } = await setup()
+  await assert.rejects(controller.finishManualHome('confirm'))
+  Object.assign(peer.snapshot, {
+    manualHomingAxes: ['B', 'C'], kinematicsModel: 'trivkins', jointCount: 5, motionMode: 'joint',
+    jointMap: { X: [0], Y: [1], Z: [2], B: [3], C: [4] },
+    capabilities: { ...peer.snapshot.capabilities, 'machine.manual-home-confirm': true, 'machine.manual-home-cancel': true },
+  })
+  await controller.poll()
+  assert.deepEqual(controller.state.manualHomingAxes, ['B', 'C'])
+  await assert.rejects(controller.finishManualHome(true))
+  await assert.rejects(controller.start({ axis: 'X', direction: 1, feedRate: 15 }))
+  await assert.rejects(controller.start({ axis: 'B', direction: 1, feedRate: 60 }))
+  await controller.start({ axis: 'C', direction: -1, feedRate: 30 })
+  await assert.rejects(controller.finishManualHome('confirm'))
+  await controller.stop()
+  await controller.poll()
+  await controller.finishManualHome('confirm')
+  assert.deepEqual(peer.requests.at(-1)?.params, { action: 'machine.manual-home-confirm', payload: { confirmed: true } })
+  advance(600)
+  controller.watchdog()
+  await assert.rejects(controller.finishManualHome('confirm'))
+  assert.deepEqual(controller.state.manualHomingAxes, [])
+})

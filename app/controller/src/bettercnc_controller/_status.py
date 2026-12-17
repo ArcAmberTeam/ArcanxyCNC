@@ -135,7 +135,8 @@ def observe(stat, module, config):
         "joints": list(range(stat.joints)),
         "homed": [bool(x) for x in stat.homed[: stat.joints]],
         "homeAllHomed": bool(config.home_all_joints)
-        and all(joint < stat.joints and stat.homed[joint] for joint in config.home_all_joints),
+        and all(joint < stat.joints and stat.homed[joint] for joint in config.home_all_joints)
+        and (not config.manual_axes or all(stat.homed[: stat.joints])),
         **{name: vector(getattr(stat, native)) for name, native in COORDINATES.items()},
         "rotationXY": float(stat.rotation_xy),
         "linearUnits": float(stat.linear_units),

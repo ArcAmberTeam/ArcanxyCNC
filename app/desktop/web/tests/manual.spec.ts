@@ -22,8 +22,17 @@ async function connect(page: Page, axes = ['X', 'Y', 'Z', 'B', 'C'], overview = 
     }
     Object.assign(window, {
       controlTestCalls: calls,
+      showManualHome: () => {
+        Object.assign(state, { manualHomingAxes: ['B', 'C'], jogMode: 'joint', canConfirmManualHome: true, canCancelManualHome: true })
+        publish(false)
+      },
       cncControl: {
         getState: async () => state,
+        finishManualHome: async (decision: string) => {
+          calls.push({ decision })
+          Object.assign(state, { manualHomingAxes: [] })
+          publish(false)
+        },
         onState: (listener: (state: unknown) => void) => { listeners.add(listener); return () => listeners.delete(listener) },
         startJog: async (request: unknown) => { calls.push(request); publish(true) },
         stopJog: () => { calls.push('stop'); publish(false) },
@@ -413,4 +422,30 @@ test('a failed profile status read disables applying and can be refreshed', asyn
   await refresh.click()
   await expect(save).toBeEnabled()
   await expect(page.getByRole('alert')).toHaveCount(0)
+})
+
+test('manual home holds one rotary joint and waits for explicit zero confirmation', async ({ page }) => {
+  await page.setViewportSize({ width: 1024, height: 600 })
+  await connect(page)
+  const dialog = page.getByRole('dialog', { name: '手动回零轴' })
+  await expect(dialog).toHaveCount(0)
+  await page.evaluate(() => (window as unknown as { showManualHome(): void }).showManualHome())
+  await expect(dialog).toBeVisible()
+  await expect(dialog.getByRole('group')).toHaveCount(2)
+  const confirm = dialog.getByRole('button', { name: '确认', exact: true })
+  for (const axis of ['B', 'C']) {
+    const key = dialog.getByRole('button', { name: axis + ' 轴负向微调' })
+    await key.focus()
+    await page.keyboard.down('Space')
+    await expect(confirm).toBeDisabled()
+    await page.keyboard.up('Space')
+    await expect(confirm).toBeEnabled()
+  }
+  await confirm.click()
+  await expect(dialog).toHaveCount(0)
+  const calls = await page.evaluate(() => (window as unknown as { controlTestCalls: unknown[] }).controlTestCalls)
+  expect(calls.slice(-5)).toEqual([
+    { axis: 'B', direction: -1, feedRate: 30 }, 'stop',
+    { axis: 'C', direction: -1, feedRate: 30 }, 'stop', { decision: 'confirm' },
+  ])
 })

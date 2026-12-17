@@ -493,5 +493,166 @@ class HomingPolicyTests(unittest.TestCase):
         self.assertEqual(controller.poll()["commandState"], "completed")
 
 
+def z_first_profile():
+    vendor = parallel_profile()
+    status = vendor.status
+    status.joints = 5
+    status.axis_mask = 55
+    status.homed = [1] * 5
+    status.joint = [dict(status.joint[0]) for _ in range(5)]
+    vendor.ini_values.update(
+        {
+            ("KINS", "JOINTS"): "5",
+            ("KINS", "KINEMATICS"): "trivkins coordinates=XYZBC",
+            ("TRAJ", "COORDINATES"): "XYZBC",
+            ("TRAJ", "ANGULAR_UNITS"): "degree",
+            ("BETTERCNC_HOMING", "CONFIGURATION_REVISION"): "zhulong-z-first-v1",
+            ("BETTERCNC_HOMING", "TRAVEL_SOURCE"): "SWITCH_TO_SWITCH",
+            ("BETTERCNC_HOMING", "MANUAL_HOMING"): "BC",
+            ("BETTERCNC_HOMING", "HOMING_SPEEDS_VERIFIED"): "YES",
+        }
+    )
+    for j, (axis, travel, low, high) in enumerate(
+        [
+            ("X", 210, 0, 200),
+            ("Y", 250, 0, 240),
+            ("Z", 50, -40, 0),
+            ("B", 180, -90, 90),
+            ("C", 180, -90, 90),
+        ]
+    ):
+        joint = f"JOINT_{j}"
+        section = f"AXIS_{axis}"
+        if j < 3:
+            vendor.ini_values["BETTERCNC_HOMING", f"TRAVEL_{axis}_MM"] = str(travel)
+        else:
+            vendor.ini_values[section, "MEASURED_TRAVEL_DEG"] = str(travel)
+        for target in (joint, section):
+            vendor.ini_values[target, "MIN_LIMIT"] = str(low)
+            vendor.ini_values[target, "MAX_LIMIT"] = str(high)
+            vendor.ini_values[target, "MAX_VELOCITY"] = "5" if j < 3 else "1"
+        for key, value in {
+            "TYPE": "LINEAR" if j < 3 else "ANGULAR",
+            "STEP_SCALE": "100",
+            "HOME": "0",
+            "HOME_USE_INDEX": "NO",
+            "HOME_SEARCH_VEL": ("-5", "-5", "2", "0", "0")[j],
+            "HOME_LATCH_VEL": ("-0.5", "-0.5", "0.5", "0", "0")[j],
+            "HOME_OFFSET": ("-5", "-5", "5", "0", "0")[j],
+            "HOME_FINAL_VEL": "2",
+            "HOME_SEQUENCE": ("2", "2", "1", "101", "101")[j],
+        }.items():
+            vendor.ini_values[joint, key] = value
+    return vendor
+
+
+# --------#
+# BEGIN: StagedHomingTests
+class StagedHomingTests(unittest.TestCase):
+    def pending(self):
+        vendor = z_first_profile()
+        controller = Controller(module=vendor)
+        self.assertTrue(controller.dispatch("machine.power-and-home", {"clearanceConfirmed": True}))
+        self.assertEqual(vendor.calls, [("unhome", (-1,))])
+        vendor.confirm()
+        self.assertEqual(controller.poll()["manualHomingAxes"], [])
+        self.assertEqual(vendor.calls[-1], ("home", (-1,)))
+        vendor.confirm(apply=False)
+        vendor.status.homed = [0, 0, 1, 0, 0]
+        self.assertEqual(controller.poll()["manualHomingAxes"], [])
+        vendor.status.homed = [1, 1, 1, 0, 0]
+        vendor.status.joint[1]["homing"] = True
+        self.assertEqual(controller.poll()["manualHomingAxes"], [])
+        vendor.status.joint[1]["homing"] = False
+        s = controller.poll()
+        self.assertEqual(s["manualHomingAxes"], ["B", "C"])
+        self.assertFalse(s["homeAllHomed"])
+        self.assertFalse(s["capabilities"]["program.run"])
+        self.assertFalse(s["capabilities"]["program.home-and-run"])
+        return vendor, controller
+
+    def test_rotary_confirmation_requires_idle_then_observes_each_ack(self):
+        vendor, controller = self.pending()
+        confirm = "machine.manual-home-confirm"
+        payload = {"confirmed": True}
+        jog = {"axis": "B", "velocity": 0.5, "direction": -1}
+        self.assertFalse(controller.dispatch("jog.start", {**jog, "axis": "Z"}))
+        self.assertFalse(controller.dispatch("jog.start", {**jog, "velocity": 2}))
+        self.assertFalse(controller.dispatch(confirm, {"confirmed": 1}))
+        self.assertTrue(controller.dispatch("jog.start", jog))
+        self.assertEqual(vendor.calls[-1][1][1:], (1, 3, -0.5))
+        vendor.confirm()
+        controller.poll()
+        self.assertFalse(controller.dispatch(confirm, payload))
+        controller.stop_jog()
+        vendor.confirm()
+        controller.poll()
+        self.assertTrue(controller.dispatch(confirm, payload))
+        self.assertEqual(vendor.calls[-1], ("home", (3,)))
+        vendor.confirm()
+        self.assertFalse(controller.poll()["capabilities"]["program.run"])
+        self.assertEqual(vendor.calls[-1], ("home", (4,)))
+        vendor.confirm()
+        s = controller.poll()
+        self.assertEqual(s["manualHomingAxes"], [])
+        self.assertTrue(s["homeAllHomed"])
+        self.assertTrue(s["capabilities"]["program.run"])
+        self.assertFalse(controller.dispatch(confirm, payload))
+
+    def test_cancel_estop_and_lost_home_prevent_later_confirmation(self):
+        for condition in ("cancel", "estop", "limit", "lost"):
+            vendor, controller = self.pending()
+            if condition == "cancel":
+                self.assertTrue(controller.dispatch("machine.manual-home-cancel"))
+            elif condition == "estop":
+                vendor.status.estop = True
+            elif condition == "limit":
+                vendor.status.joint[0]["max_hard_limit"] = True
+            else:
+                vendor.status.homed[2] = 0
+            self.assertEqual(controller.poll()["manualHomingAxes"], [])
+            self.assertFalse(
+                controller.dispatch("machine.manual-home-confirm", {"confirmed": True})
+            )
+            self.assertEqual(len(vendor.calls), 2)
+
+    def test_no_shortcuts_or_unverified_plans(self):
+        vendor = z_first_profile()
+        controller = Controller(module=vendor)
+        for action in (
+            "machine.home-X",
+            "machine.home-Z",
+            "machine.home-B",
+            "machine.home-C",
+            "machine.manual-home-confirm",
+            "machine.home-all",
+        ):
+            self.assertFalse(controller.dispatch(action))
+        self.assertEqual(vendor.calls, [])
+        for section, key, value in [
+            ("BETTERCNC_HOMING", "MANUAL_HOMING", "CC"),
+            ("BETTERCNC_HOMING", "HOMING_SPEEDS_VERIFIED", "NO"),
+            ("BETTERCNC_HOMING", "SWITCH_INPUTS_VERIFIED", "NO"),
+            ("JOINT_2", "HOME_SEQUENCE", "2"),
+            ("JOINT_0", "HOME_SEARCH_VEL", "-15"),
+            ("JOINT_2", "HOME_OFFSET", "-5"),
+            ("JOINT_3", "HOME_SEQUENCE", "3"),
+            ("JOINT_4", "HOME_SEARCH_VEL", "1"),
+            ("JOINT_4", "HOME_OFFSET", "5"),
+            ("AXIS_Z", "MIN_LIMIT", "-45"),
+        ]:
+            vendor = z_first_profile()
+            vendor.ini_values[section, key] = value
+            controller = Controller(module=vendor)
+            self.assertFalse(
+                controller.dispatch("machine.power-and-home", {"clearanceConfirmed": True})
+            )
+            self.assertEqual(vendor.calls, [])
+
+
+# END: StagedHomingTests
+# --------#
+
+
 if __name__ == "__main__":
     unittest.main()

@@ -5,6 +5,11 @@
   },
   "5": {
     "maxFeed": "60",
-    "acceleration": "2"
+    "acceleration": "2",
+    "measuredTravel": "180",
+    "min": "-90",
+    "max": "90",
+    "angleMin": "-90",
+    "angleMax": "90"
   }
 }

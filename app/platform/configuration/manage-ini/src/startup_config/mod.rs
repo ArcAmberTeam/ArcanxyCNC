@@ -3,6 +3,7 @@
 
 pub(super) mod documents;
 pub(crate) mod hints;
+mod homing;
 mod render;
 mod store;
 
@@ -31,6 +32,10 @@ struct Profile {
     axes: String,
     ini: String,
     hal: String,
+    #[serde(default, rename = "Manual-homing", skip_serializing_if = "Vec::is_empty")]
+    manual_homing: Vec<char>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    zhulong_z_first: Option<homing::ZFirst>,
 }
 
 #[derive(Serialize, Deserialize)]

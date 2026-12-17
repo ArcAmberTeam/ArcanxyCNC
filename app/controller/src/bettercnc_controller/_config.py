@@ -6,6 +6,7 @@ import re
 
 AXES = "XYZABCUVW"
 SYSTEMS = ("G54", "G55", "G56", "G57", "G58", "G59", "G59.1", "G59.2", "G59.3")
+Z_FIRST_REVISION = "zhulong-z-first-v1"
 BC_HOMING_REVISION = "bc-xyz-parallel-homing-20261124"
 
 
@@ -78,10 +79,15 @@ class Configuration:
             and sequences[0] in (0, 1)
             and sequences == list(range(sequences[0], sequences[0] + len(sequences)))
         )
+        section = "BETTERCNC_HOMING"
+        self.manual_axes = self.get(section, "MANUAL_HOMING") or ""
+        self.z_first = self.get(section, "CONFIGURATION_REVISION") == Z_FIRST_REVISION
         self.dedicated_homing = (
-            os.environ.get("BETTERCNC_KIOSK") == "1"
+            self.z_first
+            or bool(self.manual_axes)
             or self.get("EMCMOT", "HOMEMOD") == "zhulong_homing"
             or self.get("BETTERCNC_HOMING", "PROFILE") == "zhulong-v2"
+            or os.environ.get("BETTERCNC_KIOSK") == "1"
         )
         self.homing_message = self._homing_policy() if self.dedicated_homing else ""
         # A BC search across the full 600 mm X envelope takes 300 s at 2 mm/s,
@@ -115,6 +121,10 @@ class Configuration:
         ):
             return "回零未配置：XYZ joint 映射或 HOME ALL 集合不匹配"
         revision = self.get(section, "CONFIGURATION_REVISION")
+        if self.z_first:
+            return self._z_first_policy()
+        if self.manual_axes:
+            return "回零未配置：手动轴需要匹配的分段回零方案"
         parallel = revision == "zhulong-xyz-v5-20261026"
         bc = revision == BC_HOMING_REVISION
         commissioned = parallel or bc or revision == "zhulong-xyz-20261026"
@@ -189,8 +199,87 @@ class Configuration:
                     return f"回零未配置：{axis} 轴软限位未落在已确认行程内"
         return ""
 
+    def _z_first_policy(self):
+        section = "BETTERCNC_HOMING"
+        layout = "XYZ" + self.manual_axes
+        if (
+            layout not in ("XYZ", "XYZC", "XYZBC")
+            or self.joints != len(layout)
+            or self.joint_map != {axis: [i] for i, axis in enumerate(layout)}
+            or self.get("TRAJ", "COORDINATES") != layout
+            or self.get("TRAJ", "ANGULAR_UNITS") not in ("deg", "degree")
+            or self.get(section, "TRAVEL_SOURCE") != "SWITCH_TO_SWITCH"
+            or self.get(section, "HOMING_SPEEDS_VERIFIED") != "YES"
+        ):
+            return "回零未配置：请核验轴顺序、开关间距和寻零速度"
+        for joint, axis in enumerate(layout):
+            key = f"JOINT_{joint}"
+            rotary = joint >= 3
+            if (
+                self.get(key, "TYPE") != ("ANGULAR" if rotary else "LINEAR")
+                or not self.number(key, "STEP_SCALE")
+                or self.number(key, "HOME") != 0
+                or self.get(key, "HOME_USE_INDEX") != "NO"
+                or self.get(key, "HOME_ABSOLUTE_ENCODER") not in (None, "0")
+                or self.get(key, "HOME_IS_SHARED") not in (None, "NO")
+                or self.get(key, "HOME_NO_REHOME") not in (None, "NO")
+                or self.get(key, "LOCKING_INDEXER") not in (None, "NO")
+                or (self.joint_limits[joint] or 0) <= 0
+            ):
+                return f"回零未配置：{axis} 轴类型、比例或回零参数无效"
+            if rotary:
+                if (
+                    self.home_sequences[joint] != 101
+                    or self.number(key, "HOME_SEARCH_VEL") != 0
+                    or self.number(key, "HOME_LATCH_VEL") != 0
+                    or self.number(key, "HOME_OFFSET") != 0
+                    or self.get(key, "HOME_IGNORE_LIMITS") not in (None, "NO")
+                    or self.number(f"AXIS_{axis}", "MEASURED_TRAVEL_DEG") != 180
+                ):
+                    return f"回零未配置：{axis} 轴必须排除自动搜索并在当前位置置零"
+                limits = (-90, 90)
+            else:
+                travel = self.number(section, f"TRAVEL_{axis}_MM")
+                z = axis == "Z"
+                sign = 1 if z else -1
+                speed = sign * (self.number(key, "HOME_SEARCH_VEL") or 0)
+                accel = self.number(key, "MAX_ACCELERATION") or 0
+                if (
+                    not travel
+                    or travel <= 15
+                    or self.home_sequences[joint] != (1 if z else 2)
+                    or self.number(key, "HOME_OFFSET") != sign * 5
+                    or self.number(key, "HOME_LATCH_VEL") != sign * 0.5
+                    or self.number(key, "HOME_BACKOFF_VEL") != 2
+                    or self.number(key, "HOME_FINAL_VEL") != 2
+                    or self.get(key, "HOME_IGNORE_LIMITS") != "YES"
+                    or not 0.5 < speed <= (5 if z else 15)
+                    or max(speed, 2) > self.joint_limits[joint]
+                    or accel <= 0
+                    or speed**2 / (2 * accel) + speed * 0.010 > 0.5
+                ):
+                    return f"回零未配置：{axis} 轴行程、速度、顺序或退开量不符"
+                limits = (10 - travel, 0) if z else (0, travel - 10)
+            for target in (key, "AXIS_" + axis):
+                low = self.number(target, "MIN_LIMIT")
+                high = self.number(target, "MAX_LIMIT")
+                if (
+                    low is None
+                    or high is None
+                    or not limits[0] <= low <= 0 <= high <= limits[1]
+                    or high - low <= 5
+                    or (rotary and (low, high) != limits)
+                ):
+                    return f"回零未配置：{axis} 轴软限位与行程不符"
+        xy = self.number("JOINT_0", "HOME_SEARCH_VEL")
+        if xy != self.number("JOINT_1", "HOME_SEARCH_VEL") or -xy <= self.number(
+            "JOINT_2", "HOME_SEARCH_VEL"
+        ):
+            return "回零未配置：XY 寻零速度应相同且高于 Z"
+        return ""
+
     def can_home(self, joints):
-        if not joints:
+        if not joints or (self.z_first and joints != [0, 1, 2]):
             return False
         if self.dedicated_homing:
             return not self.homing_message and all(joint in (0, 1, 2) for joint in joints)

@@ -109,3 +109,86 @@ fn reject_invalid_layouts_channels_numbers_and_commands() {
     settings.launcher.profiles.get_mut(&5).unwrap().hal = "/tmp/test.hal".into();
     assert!(settings.launcher.validate().is_err());
 }
+
+#[test]
+fn z_first_plan_is_inhibited_and_keeps_both_limits_per_joint() {
+    let mut settings = defaults();
+    settings
+        .change(
+            5,
+            changes(&[
+                ("mesa.model", "7i92"),
+                ("mesa.address", "192.0.2.7"),
+                ("mesa.stepgens", "5"),
+            ]),
+        )
+        .unwrap();
+    let result = settings.render(5).unwrap();
+    let get = |section, key| crate::ini::get(&result.ini, section, key).unwrap();
+    assert_eq!(get("BETTERCNC_HOMING", "MANUAL_HOMING"), "BC");
+    assert_eq!(get("BETTERCNC_HOMING", "HOMING_SPEEDS_VERIFIED"), "NO");
+    for (i, seq, offset, search, latch, min, max) in [
+        (0, "2", "-5", "-5", "-0.5", "0", "200"),
+        (1, "2", "-5", "-5", "-0.5", "0", "240"),
+        (2, "1", "5", "2", "0.5", "-40", "0"),
+        (3, "101", "0", "0", "0", "-90", "90"),
+        (4, "101", "0", "0", "0", "-90", "90"),
+    ] {
+        let s = format!("JOINT_{i}");
+        for (key, expected) in [
+            ("HOME_SEQUENCE", seq),
+            ("HOME_OFFSET", offset),
+            ("HOME_SEARCH_VEL", search),
+            ("HOME_LATCH_VEL", latch),
+            ("MIN_LIMIT", min),
+            ("MAX_LIMIT", max),
+            ("HOME", "0"),
+        ] {
+            assert_eq!(get(&s, key), expected);
+        }
+    }
+    assert!(result.hal.contains("num_encoders=0"));
+    assert!(result.hal.contains("motion.homing-inhibit true"));
+    assert!(!result.hal.contains(".enable"));
+    for (channel, pin) in [20, 23, 21, 24, 22, 31].iter().enumerate() {
+        assert!(result
+            .hal
+            .contains(&format!("gpio.{pin:03}.in => debounce.0.{channel}.in")));
+    }
+    assert_eq!(result.hal.matches(".home-sw-in").count(), 3);
+    for (j, side) in [(0, "neg"), (1, "neg"), (2, "pos")] {
+        assert!(result
+            .hal
+            .contains(&format!("joint.{j}.{side}-lim-sw-in joint.{j}.home-sw-in")));
+    }
+}
+
+#[test]
+fn staged_plan_rejects_conflicts_and_preserves_legacy_profiles() {
+    let mut settings = defaults();
+    for axes in ["", "BB", "BZ", "C", "CB"] {
+        settings
+            .launcher
+            .profiles
+            .get_mut(&5)
+            .unwrap()
+            .manual_homing = axes.chars().collect();
+        assert!(settings.render(5).is_err());
+    }
+    let profile = settings.launcher.profiles.get_mut(&5).unwrap();
+    profile.zhulong_z_first = None;
+    profile.manual_homing.clear();
+    assert!(!settings.render(5).unwrap().ini.contains("MANUAL_HOMING"));
+    for (field, value) in [
+        ("Z.homeSequence", "2"),
+        ("B.homeSequence", "1"),
+        ("Z.min", "-45"),
+        ("X.max", "201"),
+        ("C.angleMax", "120"),
+        ("X.acceleration", "1"),
+    ] {
+        let mut settings = defaults();
+        settings.change(5, changes(&[(field, value)])).unwrap();
+        assert!(settings.render(5).is_err());
+    }
+}

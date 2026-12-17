@@ -3,7 +3,7 @@ import { computed, defineAsyncComponent, ref, watch } from 'vue'
 import { Button } from '@/components/ui/button'
 import { Dialog, DialogClose, DialogContent, DialogDescription, DialogFooter, DialogTitle } from '@/components/ui/dialog'
 import { WorkspacePage } from '../features/workspace'
-import { ManualControlPanel } from '../features/manual'
+import { ManualControlPanel, ManualHomingDialog } from '../features/manual'
 import { PreviewPanel } from '../features/preview'
 import { SettingsPanel } from '../features/settings'
 import { useControllerConnection } from '../connection/client'
@@ -11,7 +11,7 @@ import { loadSystemInfo } from '../connection/system-info'
 import { useTouchMode } from './useTouchMode'
 
 const forceTouch = useTouchMode()
-const { state, error, start, stop, chooseProgram, startCycle, emergencyStop, resetEmergencyStop, setMachineControl, setSpindle, homeAll, submittingHome, axisProfiles } = useControllerConnection()
+const { state, error, start, stop, chooseProgram, startCycle, emergencyStop, resetEmergencyStop, setMachineControl, setSpindle, homeAll, finishManualHome, submittingHome, axisProfiles } = useControllerConnection()
 const message = ref('')
 const showMessage = ref(false)
 const confirmReset = ref(false)
@@ -88,6 +88,8 @@ async function confirmEmergencyStopReset() {
     <SettingsPanel v-else-if="activeSection === 'settings'" v-model:force-touch="forceTouch" :version="applicationVersion" :load-info="loadSystemInfo" :admin-sudo="adminSudo" :terminal-enabled="terminalEnabled" @update:terminal-enabled="setTerminalEnabled" />
     <TerminalPanel v-else-if="activeSection === 'terminal' && terminalEnabled" :bridge="terminal" />
   </WorkspacePage>
+  <ManualHomingDialog v-if="state.manualHomingAxes?.length" :state="state" :error="error" :submitting="submittingHome"
+    @start="start" @stop="stop" @finish="finishManualHome" @estop="requestEmergencyStop(true)" />
   <Dialog v-model:open="confirmReset">
     <DialogContent class="sm:max-w-sm" :show-close-button="false">
       <DialogTitle>确认解除急停</DialogTitle>
