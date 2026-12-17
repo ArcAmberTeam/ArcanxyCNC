@@ -22,8 +22,34 @@ fn encode(data: &impl Serialize) -> io::Result<String> {
 pub(super) fn initialize(root: &Path, defaults: &Path) -> io::Result<()> {
     match fs::symlink_metadata(root) {
         Ok(_) => {
-            Settings::load(root)?;
-            Ok(())
+            let mut entry: serde_json::Value = read(root, "launcher.json")?;
+            if entry.get("estop").is_some() {
+                Settings::load(root)?;
+                return Ok(());
+            }
+            // An older setup tree has neither reference nor file. Do not silently
+            // replace a missing, damaged or unreferenced external stop policy.
+            require(
+                entry.is_object()
+                    && fs::symlink_metadata(root.join(super::estop::FILE))
+                        .is_err_and(|e| e.kind() == io::ErrorKind::NotFound),
+                "急停配置引用缺失，请检查原配置",
+            )?;
+            configuration::stopped()?;
+            entry["estop"] = super::estop::FILE.into();
+            let launcher: Launcher = serde_json::from_value(entry)?;
+            let settings = Settings::load_parts(root, launcher, defaults)?;
+            let mut files = settings.files()?;
+            files.remove(super::estop::FILE);
+            check_tree(root, &files)?;
+            // Keep all existing axis settings and generated artifacts byte-for-byte.
+            for (path, text) in &mut files {
+                if path != "launcher.json" {
+                    *text = configuration::load(&root.join(path))?.content;
+                }
+            }
+            files.insert(super::estop::FILE.into(), encode(&settings.estop)?);
+            publish_files(root, files, true)
         }
         Err(e) if e.kind() == io::ErrorKind::NotFound => {
             configuration::trusted(
@@ -41,6 +67,10 @@ pub(super) fn initialize(root: &Path, defaults: &Path) -> io::Result<()> {
 impl Settings {
     pub(super) fn load(root: &Path) -> io::Result<Self> {
         let launcher: Launcher = read(root, "launcher.json")?;
+        Self::load_parts(root, launcher, root)
+    }
+
+    fn load_parts(root: &Path, launcher: Launcher, estop_dir: &Path) -> io::Result<Self> {
         launcher.validate()?;
         let mut axes = BTreeMap::new();
         for (axis, name) in &launcher.axis_files {
@@ -50,6 +80,7 @@ impl Settings {
             axes,
             motors: read(root, &launcher.motors)?,
             mesa: read(root, &launcher.mesa)?,
+            estop: read(estop_dir, &launcher.estop)?,
             launcher,
         };
         settings.validate_layout()?;
@@ -95,6 +126,7 @@ impl Settings {
         let mut files = BTreeMap::from([
             ("launcher.json".into(), encode(&self.launcher)?),
             (self.launcher.mesa.clone(), encode(&self.mesa)?),
+            (self.launcher.estop.clone(), encode(&self.estop)?),
             (self.launcher.motors.clone(), encode(&self.motors)?),
         ]);
         for (axis, path) in &self.launcher.axis_files {
@@ -110,37 +142,40 @@ impl Settings {
 
     pub(super) fn publish(&self, root: &Path, replace: bool) -> io::Result<()> {
         let files = self.files()?;
-        let parent = root
-            .parent()
-            .ok_or_else(|| io::Error::other("Missing setup parent"))?;
         if replace {
-            // Never discard unrecognized files when exchanging complete generations.
             check_tree(root, &files)?;
         }
-        let stage = tempfile::Builder::new()
-            .prefix(".startup-")
-            .tempdir_in(parent)?;
-        let dir = stage.path();
-        for sub in ["axes", "generated"] {
-            fs::create_dir(dir.join(sub))?;
-        }
-        for (path, text) in files {
-            let mut file = fs::File::create_new(dir.join(path))?;
-            file.write_all(text.as_bytes())?;
-            file.set_permissions(fs::Permissions::from_mode(0o644))?;
-            file.sync_all()?;
-        }
-        for sub in ["axes", "generated", ""] {
-            let folder = fs::File::open(dir.join(sub))?;
-            folder.set_permissions(fs::Permissions::from_mode(0o755))?;
-            folder.sync_all()?;
-        }
-        publish_directory(dir, root, replace)?;
-        fs::File::open(parent)?.sync_all()
+        publish_files(root, files, replace)
     }
 }
 // END: ConfigurationTransaction
 //--------//
+
+fn publish_files(root: &Path, files: BTreeMap<String, String>, replace: bool) -> io::Result<()> {
+    let parent = root
+        .parent()
+        .ok_or_else(|| io::Error::other("Missing setup parent"))?;
+    let stage = tempfile::Builder::new()
+        .prefix(".startup-")
+        .tempdir_in(parent)?;
+    let dir = stage.path();
+    for sub in ["axes", "generated"] {
+        fs::create_dir(dir.join(sub))?;
+    }
+    for (path, text) in files {
+        let mut file = fs::File::create_new(dir.join(path))?;
+        file.write_all(text.as_bytes())?;
+        file.set_permissions(fs::Permissions::from_mode(0o644))?;
+        file.sync_all()?;
+    }
+    for sub in ["axes", "generated", ""] {
+        let folder = fs::File::open(dir.join(sub))?;
+        folder.set_permissions(fs::Permissions::from_mode(0o755))?;
+        folder.sync_all()?;
+    }
+    publish_directory(dir, root, replace)?;
+    fs::File::open(parent)?.sync_all()
+}
 
 fn check_tree(root: &Path, files: &BTreeMap<String, String>) -> io::Result<()> {
     let mut expected: BTreeSet<_> = files.keys().map(|name| root.join(name)).collect();

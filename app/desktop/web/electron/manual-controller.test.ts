@@ -411,3 +411,16 @@ test('manual home requires a fresh eligible joint session and an explicit decisi
   await assert.rejects(controller.finishManualHome('confirm'))
   assert.deepEqual(controller.state.manualHomingAxes, [])
 })
+
+test('the confirmed five-axis cycle starts only an already homed program after reset', async () => {
+  const { controller, peer } = await setup()
+  Object.assign(peer.snapshot, { file: 'part.ngc', estop: true })
+  Object.assign(peer.snapshot.capabilities, { 'program.run-homed': true })
+  await controller.poll()
+  await assert.rejects(controller.startCycle('part.ngc'))
+  peer.snapshot.estop = false
+  await controller.poll()
+  assert.equal(peer.requests.filter(item => item.method === 'command.execute').length, 0)
+  await controller.startCycle('part.ngc')
+  assert.deepEqual(peer.requests.at(-1)?.params, { action: 'program.run-homed', payload: { file: 'part.ngc' } })
+})

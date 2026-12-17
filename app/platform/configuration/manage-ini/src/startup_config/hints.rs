@@ -38,6 +38,7 @@ pub(crate) fn fields(name: &str, installed: bool) -> Vec<Hint> {
                 hint("axis_files", "各轴 JSON 路径", "{}"),
                 hint("motors", "电机参数文件", "\"motors.json\""),
                 hint("mesa", "控制卡参数文件", "\"mesa.json\""),
+                hint("estop", "急停按钮配置文件", "\"estop.json\""),
                 hint(
                     "Manual-homing",
                     "方案内手动回零轴 · XYZBC 用 B、C，XYZC 用 C",
@@ -51,6 +52,45 @@ pub(crate) fn fields(name: &str, installed: bool) -> Vec<Hint> {
                 hint("axes", "轴顺序 · XYZ / XYZC / XYZBC", "\"\""),
                 hint("ini", "该方案生成的 INI 路径", "\"\""),
                 hint("hal", "该方案生成的 HAL 路径", "\"\""),
+            ]
+        }
+        "estop.json" => {
+            return vec![
+                hint(
+                    "external_enabled",
+                    "启用外置急停 · false 时仅使用屏幕软件急停",
+                    "false",
+                ),
+                hint(
+                    "connection",
+                    "接入位置 · mesa 控制卡 / main_disconnect 独立总闸",
+                    r#""mesa""#,
+                ),
+                hint(
+                    "self_locking",
+                    "按钮机械自锁 · true 自锁 / false 瞬时，软件均需手动复位",
+                    "true",
+                ),
+                hint(
+                    "button_type",
+                    "触点 · normally_open 按下导通 / normally_closed 按下断开",
+                    r#""normally_open""#,
+                ),
+                hint(
+                    "mesa",
+                    "仅 Mesa 模式使用，启用前确认输入电平",
+                    r#"{"gpio": 32, "closed_level": null}"#,
+                ),
+                hint(
+                    "gpio",
+                    "空闲输入 GPIO 编号 · 25–30、32、33，32 为编码器 2 B",
+                    "32",
+                ),
+                hint(
+                    "closed_level",
+                    "触点闭合时实测 GPIO.in · high / low，未核验填 null",
+                    "null",
+                ),
             ]
         }
         "mesa.json" => {

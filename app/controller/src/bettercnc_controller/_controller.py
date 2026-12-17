@@ -201,7 +201,9 @@ class Controller:
                     self._result("error", str(message))
             cam_active = self._cam_job and self._cam_job["state"] in ACTIVE
             if self._steps and (
-                cam_active or self._action in ("program.home-and-run", "machine.power-and-home")
+                cam_active
+                or self._action
+                in ("program.home-and-run", "program.run-homed", "machine.power-and-home")
             ):
                 step = self._steps[0]
                 waiting_for_reset = step.guard == "homeReset"
@@ -262,6 +264,8 @@ class Controller:
             return
         if name in ("camReady", "camSetup"):
             self._guard("homedIdle")
+            if self._config.z_first:
+                self._require(self._switches_clear(), "限位开关或驱动报警异常")
             self._require(
                 bool(self._snapshot["homed"]) and all(self._snapshot["homed"]),
                 "自动加工要求全部 joint 已回零",
@@ -797,6 +801,13 @@ class Controller:
             if config.z_first:
                 return self._staged_home(steps)
             return [*steps, self._home_all_step()]
+        if action == "program.run-homed":
+            self._cam_idle()
+            self._guard("camReady")
+            self._require(config.z_first and config.manual_axes, "该方案需要自动回零启动")
+            self._require(self._switches_clear(), "限位开关或驱动报警异常")
+            self._require(s["file"] and payload.get("file") == s["file"], "加工程序已变化")
+            return self._run_file_steps(s["file"], after_homing=False)
         if action == "program.home-and-run":
             path = s["file"]
             self._require(bool(path), "请先选择加工程序")
@@ -1274,6 +1285,14 @@ class Controller:
             "jog.stop": connected,
             "spindle.stop": connected,
             "machine.power-and-home": can_power_home,
+            "program.run-homed": homed_idle
+            and free
+            and self._config.z_first
+            and bool(self._config.manual_axes)
+            and bool(s["file"])
+            and not s["limitOverride"]
+            and not s["blockDelete"]
+            and self._switches_clear(),
             "program.home-and-run": can_power_home
             and not s["estop"]
             and bool(s["file"])

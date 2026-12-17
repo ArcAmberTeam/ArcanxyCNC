@@ -599,6 +599,34 @@ class StagedHomingTests(unittest.TestCase):
         self.assertTrue(s["capabilities"]["program.run"])
         self.assertFalse(controller.dispatch(confirm, payload))
 
+    def test_screen_stop_reset_does_not_enable_or_restart_a_homed_machine(self):
+        vendor = z_first_profile()
+        controller = Controller(module=vendor)
+        action = "program.run-homed"
+        payload = {"file": vendor.status.file}
+        self.assertTrue(controller.poll()["capabilities"][action])
+        self.assertTrue(controller.dispatch("machine.estop", {"enabled": True}))
+        vendor.confirm()
+        self.assertFalse(controller.poll()["capabilities"][action])
+        self.assertFalse(controller.dispatch(action, payload))
+        self.assertTrue(controller.dispatch("machine.estop", {"enabled": False}))
+        vendor.confirm()
+        cleared = controller.poll()
+        self.assertFalse(cleared["estop"])
+        self.assertFalse(cleared["powered"])
+        self.assertFalse(cleared["capabilities"][action])
+        self.assertEqual(len(vendor.calls), 2)
+        self.assertTrue(controller.dispatch("machine.power", {"enabled": True}))
+        vendor.confirm()
+        self.assertTrue(controller.poll()["capabilities"][action])
+        self.assertFalse(controller.dispatch(action, {"file": "/machine/other.ngc"}))
+        self.assertTrue(controller.dispatch(action, payload))
+        self.assertEqual(vendor.calls[-1], ("mode", (vendor.MODE_AUTO,)))
+        vendor.confirm()
+        controller.poll()
+        self.assertEqual(vendor.calls[-1], ("auto", (vendor.AUTO_RUN, 0)))
+        self.assertNotIn("home", [call[0] for call in vendor.calls])
+
     def test_cancel_estop_and_lost_home_prevent_later_confirmation(self):
         for condition in ("cancel", "estop", "limit", "lost"):
             vendor, controller = self.pending()

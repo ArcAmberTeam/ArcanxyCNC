@@ -118,7 +118,8 @@ export class ManualController {
       canConfirmManualHome: canFinish && capabilities['machine.manual-home-confirm'] === true,
       canCancelManualHome: canFinish && capabilities['machine.manual-home-cancel'] === true,
       programFile: data.connected && typeof data.file === 'string' ? data.file : null,
-      canStartCycle: data.connected && capabilities['program.home-and-run'] === true,
+      canStartCycle: data.connected && data.estop === false
+        && (capabilities['program.home-and-run'] === true || capabilities['program.run-homed'] === true),
       canEstop: data.connected && capabilities['machine.estop'] === true,
       estop: data.connected && typeof data.estop === 'boolean' ? data.estop : null,
       jogging: this.held, activeAxes, axes, reason,
@@ -305,8 +306,9 @@ export class ManualController {
 
   async startCycle(file: unknown) {
     if (typeof file !== 'string' || !file) throw new Error('请先选择加工程序')
-    await this.sendControl('program.home-and-run', { file },
-      () => this.state.canStartCycle && this.state.programFile === file)
+    const action = record(this.snapshot.capabilities)['program.run-homed'] === true ? 'program.run-homed' : 'program.home-and-run'
+    await this.sendControl(action, { file },
+      () => this.state.canStartCycle && this.state.programFile === file && record(this.snapshot.capabilities)[action] === true)
   }
 
   async homeAll(confirmed: unknown) {
@@ -367,7 +369,7 @@ export class ManualController {
     })
   }
 
-  private async sendControl(action: 'machine.manual-home-confirm' | 'machine.manual-home-cancel' | 'machine.estop' | 'machine.power' | 'machine.power-and-home' | 'program.home-and-run' | 'coolant.flood' | 'override.feed' | 'spindle.forward' | 'spindle.reverse' | 'spindle.stop', payload: Record<string, unknown>, allowed: () => boolean) {
+  private async sendControl(action: 'machine.manual-home-confirm' | 'machine.manual-home-cancel' | 'machine.estop' | 'machine.power' | 'machine.power-and-home' | 'program.home-and-run' | 'program.run-homed' | 'coolant.flood' | 'override.feed' | 'spindle.forward' | 'spindle.reverse' | 'spindle.stop', payload: Record<string, unknown>, allowed: () => boolean) {
     const generation = this.generation
     const current = () => this.transport.connected && this.fresh() && this.now() - this.sampledAt < 500
       && (action === 'spindle.stop' || (generation === this.generation && !this.held)) && allowed()

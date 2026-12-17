@@ -14,6 +14,7 @@ fn defaults() -> Settings {
             .collect(),
         motors: serde_json::from_slice(&bytes(&launcher.motors)).unwrap(),
         mesa: serde_json::from_slice(&bytes(&launcher.mesa)).unwrap(),
+        estop: serde_json::from_slice(&bytes(&launcher.estop)).unwrap(),
         launcher,
     }
 }
@@ -227,4 +228,106 @@ fn smaller_card_keeps_dormant_five_axis_mapping_without_writing_its_pins() {
         .all(|line| line.is_empty() || line.starts_with('#')));
     settings.change(5, Values::new()).unwrap();
     assert!(settings.render(5).is_err());
+}
+
+fn with_mesa() -> Settings {
+    let mut settings = defaults();
+    settings
+        .change(
+            5,
+            changes(&[
+                ("mesa.model", "7i92"),
+                ("mesa.address", "192.0.2.7"),
+                ("mesa.stepgens", "5"),
+            ]),
+        )
+        .unwrap();
+    settings
+}
+
+#[test]
+fn software_stop_and_independent_disconnect_ignore_mesa_and_keep_screen_control() {
+    let mut settings = with_mesa();
+    assert_eq!(documents::resolve("estop.json"), Some("estop.json"));
+    assert!(documents::resolve("../estop.json").is_none());
+    let initial = settings.render(5).unwrap();
+    assert!(initial.ini.contains("EXTERNAL_ENABLED = NO"));
+    assert!(!initial.ini.contains("SELF_LOCKING"));
+    assert!(initial
+        .hal
+        .contains("net software-estop iocontrol.0.user-enable-out => iocontrol.0.emc-enable-in"));
+    for policy in [
+        json!({"external_enabled":false}),
+        json!({"external_enabled":false,"connection":"mesa","mesa":{"gpio":20,"closed_level":null}}),
+        json!({"external_enabled":true,"connection":"main_disconnect","button_type":"normally_open","self_locking":true}),
+    ] {
+        settings.estop = serde_json::from_value(policy).unwrap();
+        let rendered = settings.render(5).unwrap();
+        assert_eq!(initial.hal, rendered.hal);
+        assert!(!rendered.hal.contains("gpio.032"));
+        assert!(!rendered.hal.contains("estop-latch"));
+    }
+    assert!(settings
+        .render(5)
+        .unwrap()
+        .ini
+        .contains("CONNECTION = MAIN_DISCONNECT"));
+}
+
+#[test]
+fn external_fault_requires_a_separate_reset_and_has_one_enable_writer() {
+    let mut settings = with_mesa();
+    for (contact, closed, pin) in [
+        ("normally_open", "low", "in_not"),
+        ("normally_open", "high", "in"),
+        ("normally_closed", "low", "in"),
+        ("normally_closed", "high", "in_not"),
+    ] {
+        for locking in [true, false] {
+            settings.estop = serde_json::from_value(json!({"external_enabled":true,
+                "connection":"mesa","self_locking":locking,"button_type":contact,
+                "mesa":{"gpio":32,"closed_level":closed}}))
+            .unwrap();
+            for count in [3, 4, 5] {
+                let hal = settings.render(count).unwrap().hal;
+                assert_eq!(hal.matches("iocontrol.0.emc-enable-in").count(), 1);
+                assert!(hal.contains("num_encoders=0"));
+                assert!(hal.contains(&format!("gpio.032.{pin} => estop-latch.0.fault-in")));
+                assert!(hal.contains("user-enable-out => estop-latch.0.ok-in"));
+                assert!(hal.contains("user-request-enable => estop-latch.0.reset"));
+                assert!(hal.contains("estop-latch.0.ok-out => iocontrol.0.emc-enable-in"));
+                assert!(
+                    hal.find("addf hm2_7i92.0.read").unwrap()
+                        < hal.find("addf estop-latch.0").unwrap()
+                );
+                assert!(
+                    hal.find("addf estop-latch.0").unwrap()
+                        < hal.find("addf motion-controller").unwrap()
+                );
+            }
+        }
+    }
+}
+
+#[test]
+fn external_stop_never_silently_falls_back_to_software() {
+    let mut settings = with_mesa();
+    let mut policy = json!({"external_enabled":true,"connection":"mesa",
+        "self_locking":true,"button_type":"normally_open","mesa":{"gpio":32,"closed_level":null}});
+    settings.estop = serde_json::from_value(policy.clone()).unwrap();
+    assert!(settings.render(5).is_err());
+    policy["mesa"]["closed_level"] = json!("low");
+    for gpio in [0, 19, 20, 21, 22, 23, 24, 31, 34] {
+        policy["mesa"]["gpio"] = json!(gpio);
+        settings.estop = serde_json::from_value(policy.clone()).unwrap();
+        assert!(settings.render(5).is_err());
+    }
+    policy["mesa"]["gpio"] = json!(32);
+    settings.estop = serde_json::from_value(policy.clone()).unwrap();
+    settings.mesa.address = None;
+    assert!(settings.render(5).is_err());
+    policy["connection"] = json!("invalid");
+    assert!(serde_json::from_value::<estop::EStop>(policy).is_err());
+    settings.launcher.estop = "../estop.json".into();
+    assert!(settings.validate_layout().is_err());
 }

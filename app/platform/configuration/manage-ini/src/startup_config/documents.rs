@@ -10,7 +10,7 @@ use std::{
     time::Duration,
 };
 
-pub(crate) const FILES: [&str; 8] = [
+pub(crate) const FILES: [&str; 9] = [
     "launcher.json",
     "axes/X.json",
     "axes/Y.json",
@@ -19,6 +19,7 @@ pub(crate) const FILES: [&str; 8] = [
     "axes/C.json",
     "motors.json",
     "mesa.json",
+    super::estop::FILE,
 ];
 
 pub(crate) fn resolve(name: &str) -> Option<&'static str> {
@@ -87,6 +88,7 @@ impl Settings {
             "launcher.json" => self.launcher = serde_json::from_str(content)?,
             "motors.json" => self.motors = serde_json::from_str(content)?,
             "mesa.json" => self.mesa = serde_json::from_str(content)?,
+            super::estop::FILE => self.estop = serde_json::from_str(content)?,
             _ => {
                 let key = self.axis_key(name)?;
                 self.axes.insert(key, serde_json::from_str(content)?);
@@ -120,6 +122,7 @@ impl Settings {
             "launcher.json" => serde_json::to_string_pretty(&self.launcher)?,
             "motors.json" => serde_json::to_string_pretty(&self.motors)?,
             "mesa.json" => serde_json::to_string_pretty(&self.mesa)?,
+            super::estop::FILE => serde_json::to_string_pretty(&self.estop)?,
             _ => serde_json::to_string_pretty(&self.axes[&self.axis_key(target)?])?,
         };
         Ok(Document {

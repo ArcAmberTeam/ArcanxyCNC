@@ -35,5 +35,6 @@
     "B": "axes/B.json"
   },
   "motors": "motors.json",
-  "mesa": "mesa.json"
+  "mesa": "mesa.json",
+  "estop": "estop.json"
 }

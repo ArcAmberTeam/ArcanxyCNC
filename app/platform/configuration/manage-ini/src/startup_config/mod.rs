@@ -2,6 +2,7 @@
 //! Existing machine installations keep their guarded profile and switch workflow.
 
 pub(super) mod documents;
+mod estop;
 pub(crate) mod hints;
 mod homing;
 mod render;
@@ -52,6 +53,7 @@ struct Launcher {
     axis_files: BTreeMap<String, String>,
     motors: String,
     mesa: String,
+    estop: String,
 }
 
 #[derive(Serialize, Deserialize)]
@@ -68,6 +70,7 @@ struct Settings {
     axes: BTreeMap<String, BTreeMap<u8, Values>>,
     motors: BTreeMap<u8, BTreeMap<String, Values>>,
     mesa: Mesa,
+    estop: estop::EStop,
 }
 
 fn require(ok: bool, reason: &str) -> io::Result<()> {
@@ -87,6 +90,7 @@ impl Launcher {
                 && self.profiles.contains_key(&self.selected_axis_count)
                 && self.motors == "motors.json"
                 && self.mesa == "mesa.json"
+                && self.estop == estop::FILE
                 && self.axis_files.len() == 5,
             "无效的启动配置入口",
         )?;

@@ -124,7 +124,7 @@ test('browser preview stays offline', async ({ page }) => {
   await expect(page.getByRole('heading', { name: '工件坐标' })).toBeVisible()
   await expect(page.getByRole('button', { name: '移动控制', exact: true })).toBeDisabled()
   await expect(page.getByRole('button', { name: '轴配置', exact: true })).toBeDisabled()
-  await expect(page.getByRole('button', { name: '急停', exact: true })).toBeDisabled()
+  await expect(page.getByRole('button', { name: '状态未知', exact: true })).toBeDisabled()
 })
 
 test('manual spindle and coolant controls use explicit operator input', async ({ page }) => {
@@ -156,7 +156,7 @@ test.describe('touch editing', () => {
     await expect(pad).toBeInViewport({ ratio: 1 })
     await expect(key('±')).toBeDisabled()
     await expect(rpm).toHaveCSS('cursor', 'none')
-    const stop = page.getByRole('button', { name: '急停', exact: true })
+    const stop = page.getByRole('button', { name: '未急停', exact: true })
     expect((await stop.boundingBox())!.x + (await stop.boundingBox())!.width).toBeLessThan((await pad.boundingBox())!.x)
     for (const digit of ['9', '0', '0', '.', '5']) await key(digit).tap()
     await expect(rpm).toHaveValue('800')
@@ -260,7 +260,7 @@ test('three-axis machines omit rotary controls and estop is wired', async ({ pag
   await connect(page, ['X', 'Y', 'Z'])
   await expect(page.getByRole('button', { name: 'B 轴正向' })).toHaveCount(0)
   await expect(page.getByRole('button', { name: 'C 轴负向' })).toHaveCount(0)
-  await page.getByRole('button', { name: '急停', exact: true }).click()
+  await page.getByRole('button', { name: '未急停', exact: true }).click()
   const calls = await page.evaluate(() => (window as unknown as { controlTestCalls: unknown[] }).controlTestCalls)
   expect(calls).toContain('estop')
 })

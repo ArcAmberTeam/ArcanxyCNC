@@ -149,14 +149,7 @@ impl ZFirst {
 //--------//
 
 fn switch_inputs(hal: &mut String) {
-    // Only the input path is staged. No E-stop loopback, step commands or enable nets.
-    hal.push_str(
-        "\nloadrt [KINS]KINEMATICS\n\
-        loadrt [EMCMOT]EMCMOT servo_period_nsec=[EMCMOT]SERVO_PERIOD num_joints=[KINS]JOINTS\n\
-        loadrt debounce cfg=6\nsetp debounce.0.delay 5\nsetp motion.homing-inhibit true\n\
-        addf hm2_7i92.0.read servo-thread\naddf debounce.0 servo-thread\n\
-        addf motion-command-handler servo-thread\naddf motion-controller servo-thread\n",
-    );
+    hal.push_str("loadrt debounce cfg=6\nsetp debounce.0.delay 5\naddf debounce.0 servo-thread\n");
     for (joint, (axis, neg, pos)) in [('x', 20, 23), ('y', 21, 24), ('z', 22, 31)]
         .into_iter()
         .enumerate()

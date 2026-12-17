@@ -99,8 +99,8 @@ test('sandboxed desktop bridge sends real framed requests and stops on release a
     await expect.poll(() => jogging).toBe(false)
     await page.keyboard.up('Space')
     await page.bringToFront()
-    const stop = page.getByRole('button', { name: '急停', exact: true })
-    const reset = page.getByRole('button', { name: '解除急停', exact: true })
+    const stop = page.getByRole('button', { name: '未急停', exact: true })
+    const reset = page.getByRole('button', { name: '急停中', exact: true })
     const resetDialog = page.getByRole('dialog', { name: '确认解除急停' })
     const beforeEstop = commands.length
     await stop.click()
@@ -118,7 +118,8 @@ test('sandboxed desktop bridge sends real framed requests and stops on release a
     externalEstop = true
     await reset.click()
     await resetDialog.getByRole('button', { name: '确认解除急停' }).click()
-    await expect(page.getByRole('button', { name: '等待复位' })).toBeDisabled()
+    await expect(reset).toBeDisabled()
+    await expect(reset).toHaveAttribute('aria-busy', 'true')
     commandState = 'unknown'
     const blocked = page.getByRole('dialog', { name: /机床仍处于急停/ })
     await expect(blocked).toContainText('请检查外部急停输入')

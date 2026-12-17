@@ -15,7 +15,7 @@ pub(super) struct Rendered {
 impl Mesa {
     fn header(&self, values: &mut Values, switches: bool, inactive: bool) -> io::Result<String> {
         let mut hal =
-            String::from("# Commissioning parameters only. No enable or motion connections.\n");
+            String::from("# Commissioning only. No motor enable or command connections.\n");
         if let Some(model) = &self.model {
             require(model == "7i92", "当前机床模板仅支持 Mesa 7i92")?;
             values.insert("mesa.model".into(), model.clone());
@@ -72,9 +72,16 @@ impl Settings {
         // A smaller card selected for XYZ must not activate or invalidate the five-axis preset.
         let inactive = count != self.launcher.selected_axis_count
             && self.mesa.stepgens.is_some_and(|n| n < count);
-        let mut hal = self
-            .mesa
-            .header(&mut fields, profile.zhulong_z_first.is_some(), inactive)?;
+        let ready = !inactive
+            && self.mesa.model.is_some()
+            && self.mesa.address.is_some()
+            && self.mesa.stepgens.is_some();
+        let switches = profile.zhulong_z_first.is_some() || self.estop.uses_gpio();
+        require(
+            !self.estop.uses_gpio() || ready || inactive,
+            "启用 Mesa 外置急停前，请先配置控制卡型号、地址和通道数量",
+        )?;
+        let mut hal = self.mesa.header(&mut fields, switches, inactive)?;
         let mut used = BTreeSet::new();
         for (joint, letter) in layout.chars().enumerate() {
             let axis = letter.to_string();
@@ -129,14 +136,21 @@ impl Settings {
             }
         }
         text = axis_parameters::edit(&text, count, &changes)?;
-        profile.homing(
-            &mut text,
-            &mut hal,
-            !inactive
-                && self.mesa.model.is_some()
-                && self.mesa.address.is_some()
-                && self.mesa.stepgens.is_some(),
-        )?;
+        if ready && switches {
+            if profile.zhulong_z_first.is_none() {
+                text.push_str("\n[EMCMOT]\nEMCMOT = motmod\nSERVO_PERIOD = 1000000\n");
+            }
+            hal.push_str("\nloadrt [KINS]KINEMATICS\n\
+                loadrt [EMCMOT]EMCMOT servo_period_nsec=[EMCMOT]SERVO_PERIOD num_joints=[KINS]JOINTS\n\
+                setp motion.homing-inhibit true\naddf hm2_7i92.0.read servo-thread\n");
+        }
+        self.estop.render(&mut text, &mut hal, ready)?;
+        profile.homing(&mut text, &mut hal, ready)?;
+        if ready && switches {
+            hal.push_str(
+                "addf motion-command-handler servo-thread\naddf motion-controller servo-thread\n",
+            );
+        }
         fields.extend(axis_parameters::values(&text, count)?);
         for (joint, letter) in layout.chars().enumerate() {
             let section = format!("JOINT_{joint}");
