@@ -52,6 +52,14 @@ export function useControllerConnection() {
     catch (problem) { error.value = problem instanceof Error ? problem.message : String(problem) }
     finally { submittingHome.value = false }
   }
+  async function finishManualHome(decision: 'confirm' | 'cancel') {
+    if (!bridge || submittingHome.value) return
+    submittingHome.value = true
+    error.value = ''
+    try { bridge.heartbeat(); await bridge.finishManualHome(decision) }
+    catch (problem) { error.value = problem instanceof Error ? problem.message : String(problem) }
+    finally { submittingHome.value = false }
+  }
   async function setMachineControl(setting: 'flood' | 'feed' | 'power', value: boolean | number) {
     if (!bridge) return
     error.value = ''
@@ -90,5 +98,5 @@ export function useControllerConnection() {
     document.removeEventListener('visibilitychange', hidden)
   })
   return { state: readonly(state), error: readonly(error), start, stop, chooseProgram, startCycle, emergencyStop, resetEmergencyStop,
-    setMachineControl, setSpindle, homeAll, submittingHome: readonly(submittingHome), axisProfiles: window.cncAxisProfiles }
+    setMachineControl, setSpindle, homeAll, finishManualHome, submittingHome: readonly(submittingHome), axisProfiles: window.cncAxisProfiles }
 }

@@ -9,6 +9,7 @@ ipcRenderer.on('control:state', (_event, id: number, state: ControlState) => {
 })
 const bridge: ControlBridge = {
   getState: () => ipcRenderer.invoke('control:state'),
+  finishManualHome: decision => ipcRenderer.invoke('control:manual-home', decision),
   homeAll: confirmed => ipcRenderer.invoke('control:home-all', confirmed),
   setPower: enabled => ipcRenderer.invoke('control:power', enabled),
   setFlood: enabled => ipcRenderer.invoke('control:flood', enabled),

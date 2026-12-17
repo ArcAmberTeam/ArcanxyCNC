@@ -50,7 +50,7 @@ export class ManualController {
   private localCommandError = ''
   private nextConnect = 0
   private closed = false
-  private jogTarget?: { axis: JogAxis; mode: 'joint' | 'world'; joint?: number; units: number }
+  private jogTarget?: { axis: JogAxis; mode: 'joint' | 'world'; joint?: number; units: number; manual: string }
 
   constructor(
     private transport: ControlTransport,
@@ -83,10 +83,22 @@ export class ManualController {
         axes[name] = { maxFeed: axis.maxFeed, unit: axis.unit }
       }
     }
+    const manual: JogAxis[] = []
+    if (data.connected && data.manualHomingAxes !== undefined) {
+      const list = data.manualHomingAxes
+      if (!Array.isArray(list) || !['', 'C', 'BC'].includes(list.join(''))
+        || !list.every(axis => (axis === 'B' || axis === 'C') && mappedJoint(data, axis) !== undefined && data.axes instanceof Array && data.axes.includes(axis))) {
+        throw new Error('手动回零轴映射无效')
+      }
+      manual.push(...list)
+    }
+    const canFinish = manual.length > 0 && data.motionMode === 'joint' && data.powered === true
+      && data.estop === false && !this.held && !this.starting && !this.stopping
     let reason = ''
     if (!data.connected) reason = '控制服务已连接，LinuxCNC 尚未就绪'
     else if (data.estop !== false) reason = '机床处于急停状态'
     else if (data.powered !== true) reason = '机床尚未启动'
+    else if (typeof data.homingMessage === 'string' && data.homingMessage && capabilities['jog.start'] !== true && !this.held) reason = data.homingMessage
     else if (data.motionMode !== 'world' && data.motionMode !== 'joint') reason = '机床运动模式未知'
     else if (!positive(data.linearUnits) || !positive(data.angularUnits)) reason = '机床单位信息不可用'
     else if (capabilities['jog.start'] !== true && !this.held) reason = '当前机床状态不允许点动'
@@ -102,8 +114,12 @@ export class ManualController {
       canSetPower: data.connected && capabilities['machine.power'] === true && !this.held && !this.starting && !this.stopping,
       powered: data.connected && typeof data.powered === 'boolean' ? data.powered : null,
       canHomeAll: data.connected && capabilities['machine.power-and-home'] === true && !this.held,
+      manualHomingAxes: manual,
+      canConfirmManualHome: canFinish && capabilities['machine.manual-home-confirm'] === true,
+      canCancelManualHome: canFinish && capabilities['machine.manual-home-cancel'] === true,
       programFile: data.connected && typeof data.file === 'string' ? data.file : null,
-      canStartCycle: data.connected && capabilities['program.home-and-run'] === true,
+      canStartCycle: data.connected && data.estop === false
+        && (capabilities['program.home-and-run'] === true || capabilities['program.run-homed'] === true),
       canEstop: data.connected && capabilities['machine.estop'] === true,
       estop: data.connected && typeof data.estop === 'boolean' ? data.estop : null,
       jogging: this.held, activeAxes, axes, reason,
@@ -117,6 +133,7 @@ export class ManualController {
   private sameJogTarget() {
     const target = this.jogTarget
     return !!target && this.snapshot.motionMode === target.mode
+      && this.state.manualHomingAxes.join('') === target.manual
       && (target.mode !== 'joint' || mappedJoint(this.snapshot, target.axis) === target.joint)
       && ('ABC'.includes(target.axis) ? this.snapshot.angularUnits : this.snapshot.linearUnits) === target.units
   }
@@ -161,7 +178,7 @@ export class ManualController {
       void this.stop()
     }
     if (this.now() - this.sampledAt >= 500 && (this.state.canEstop || this.state.estop !== null || this.state.canJog || this.state.canHomeAll || this.state.readings || this.state.programFile !== null)) {
-      this.state = { ...this.state, readings: null, activeAxes: null, axes: {}, programFile: null, canStartCycle: false, canJog: false, jogMode: null, canSetPower: false, powered: null, canHomeAll: false, canEstop: false, estop: null, reason: '机床状态已过期，等待更新' }
+      this.state = { ...this.state, manualHomingAxes: [], canConfirmManualHome: false, canCancelManualHome: false, readings: null, activeAxes: null, axes: {}, programFile: null, canStartCycle: false, canJog: false, jogMode: null, canSetPower: false, powered: null, canHomeAll: false, canEstop: false, estop: null, reason: '机床状态已过期，等待更新' }
       this.emit()
     }
   }
@@ -172,6 +189,10 @@ export class ManualController {
       || !jogAxes.includes(request.axis as JogAxis) || ![-1, 1].includes(request.direction as number)
       || !positive(request.feedRate)) throw new Error('点动参数无效')
     const { axis, direction, feedRate } = request as unknown as JogRequest
+    const manual = this.state.manualHomingAxes
+    if (manual.length && (!manual.includes(axis) || feedRate > 30 || this.state.jogMode !== 'joint')) {
+      throw new Error('手动回零仅允许指定轴低速点动')
+    }
     const configured = this.state.axes[axis]
     if (!this.transport.connected || !this.state.canJog || this.starting || this.stopping || this.held
       || !configured || feedRate > configured.maxFeed || !this.fresh() || this.now() - this.sampledAt >= 500) {
@@ -184,16 +205,17 @@ export class ManualController {
     const joint = mode === 'joint' ? mappedJoint(this.snapshot, axis) : undefined
     if (mode === 'joint' && joint === undefined) throw new Error('当前轴没有唯一的关节映射')
     const generation = ++this.generation
-    this.jogTarget = { axis, mode, joint, units }
+    this.jogTarget = { axis, mode, joint, units, manual: manual.join('') }
     this.held = true
     this.starting = true
     this.localCommandError = ''
-    this.state = { ...this.state, canJog: false, canSetPower: false, canHomeAll: false, jogging: true, error: '' }
+    this.state = { ...this.state, canJog: false, canSetPower: false, canHomeAll: false, canConfirmManualHome: false, canCancelManualHome: false, jogging: true, error: '' }
     this.emit()
     try {
       const result = await this.transport.request('command.execute', {
         action: 'jog.start', payload: {
           axis, direction, mode, ...(mode === 'joint' ? { joint } : {}),
+          ...(manual.length ? { manualHoming: true } : {}),
           velocity: feedRate * units / 60, increment: 0,
         },
       }, () => generation === this.generation && this.held && this.sameJogTarget() && this.fresh()
@@ -284,8 +306,9 @@ export class ManualController {
 
   async startCycle(file: unknown) {
     if (typeof file !== 'string' || !file) throw new Error('请先选择加工程序')
-    await this.sendControl('program.home-and-run', { file },
-      () => this.state.canStartCycle && this.state.programFile === file)
+    const action = record(this.snapshot.capabilities)['program.run-homed'] === true ? 'program.run-homed' : 'program.home-and-run'
+    await this.sendControl(action, { file },
+      () => this.state.canStartCycle && this.state.programFile === file && record(this.snapshot.capabilities)[action] === true)
   }
 
   async homeAll(confirmed: unknown) {
@@ -295,6 +318,20 @@ export class ManualController {
     try {
       await this.sendControl('machine.power-and-home', { clearanceConfirmed: true },
         () => this.state.canHomeAll && !this.starting && !this.stopping)
+    } finally { this.submittingHome = false }
+  }
+
+  async finishManualHome(decision: unknown) {
+    if (decision !== 'confirm' && decision !== 'cancel') throw new Error('手动回零操作无效')
+    if (this.submittingHome) throw new Error('回零请求正在提交')
+    this.submittingHome = true
+    try {
+      const axes = this.state.manualHomingAxes.join('')
+      const confirm = decision === 'confirm'
+      await this.sendControl(confirm ? 'machine.manual-home-confirm' : 'machine.manual-home-cancel',
+        confirm ? { confirmed: true } : {},
+        () => !!axes && axes === this.state.manualHomingAxes.join('') && !this.starting && !this.stopping
+          && (confirm ? this.state.canConfirmManualHome : this.state.canCancelManualHome))
     } finally { this.submittingHome = false }
   }
 
@@ -332,7 +369,7 @@ export class ManualController {
     })
   }
 
-  private async sendControl(action: 'machine.estop' | 'machine.power' | 'machine.power-and-home' | 'program.home-and-run' | 'coolant.flood' | 'override.feed' | 'spindle.forward' | 'spindle.reverse' | 'spindle.stop', payload: Record<string, unknown>, allowed: () => boolean) {
+  private async sendControl(action: 'machine.manual-home-confirm' | 'machine.manual-home-cancel' | 'machine.estop' | 'machine.power' | 'machine.power-and-home' | 'program.home-and-run' | 'program.run-homed' | 'coolant.flood' | 'override.feed' | 'spindle.forward' | 'spindle.reverse' | 'spindle.stop', payload: Record<string, unknown>, allowed: () => boolean) {
     const generation = this.generation
     const current = () => this.transport.connected && this.fresh() && this.now() - this.sampledAt < 500
       && (action === 'spindle.stop' || (generation === this.generation && !this.held)) && allowed()

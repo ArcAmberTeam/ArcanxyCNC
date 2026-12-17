@@ -118,6 +118,9 @@ export interface ControlState {
   canSetPower: boolean
   powered: boolean | null
   canHomeAll: boolean
+  manualHomingAxes: readonly JogAxis[]
+  canConfirmManualHome: boolean
+  canCancelManualHome: boolean
   programFile: string | null
   canStartCycle: boolean
   canEstop: boolean
@@ -133,6 +136,7 @@ export interface ControlState {
 export interface ControlBridge {
   setPower(enabled: boolean): Promise<void>
   homeAll(clearanceConfirmed: true): Promise<void>
+  finishManualHome(decision: 'confirm' | 'cancel'): Promise<void>
   setSpindle(direction: -1 | 0 | 1, rpm?: number): Promise<void>
   setFlood(enabled: boolean): Promise<void>
   setFeedOverride(ratio: number): Promise<void>
@@ -150,6 +154,7 @@ export interface ControlBridge {
 export function offlineState(reason: string): ControlState {
   return {
     serviceConnected: false, connected: false, canJog: false, jogMode: null, canSetPower: false, powered: null, canHomeAll: false, canEstop: false, estop: null,
+    manualHomingAxes: [], canConfirmManualHome: false, canCancelManualHome: false,
     programFile: null, canStartCycle: false, jogging: false, axes: {}, activeAxes: null, readings: null, reason, error: '', commandState: 'disconnected',
   }
 }

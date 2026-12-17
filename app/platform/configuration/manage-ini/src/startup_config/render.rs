@@ -13,9 +13,9 @@ pub(super) struct Rendered {
 }
 
 impl Mesa {
-    fn header(&self, values: &mut Values) -> io::Result<String> {
+    fn header(&self, values: &mut Values, switches: bool, inactive: bool) -> io::Result<String> {
         let mut hal =
-            String::from("# Commissioning parameters only. No enable or motion connections.\n");
+            String::from("# Commissioning only. No motor enable or command connections.\n");
         if let Some(model) = &self.model {
             require(model == "7i92", "当前机床模板仅支持 Mesa 7i92")?;
             values.insert("mesa.model".into(), model.clone());
@@ -36,9 +36,12 @@ impl Mesa {
             require((1..=6).contains(&n), "步进通道数量应为 1 到 6")?;
             values.insert("mesa.stepgens".into(), n.to_string());
         }
-        if let (Some(_), Some(ip), Some(n)) = (&self.model, self.address, self.stepgens) {
+        if inactive {
+            hal.push_str("# This inactive profile needs more step generators.\n");
+        } else if let (Some(_), Some(ip), Some(n)) = (&self.model, self.address, self.stepgens) {
+            let encoders = if switches { " num_encoders=0" } else { "" };
             hal.push_str(&format!(
-                "loadrt hostmot2\nloadrt hm2_eth board_ip=\"{ip}\" config=\"num_stepgens={n}\"\n"
+                "loadrt hostmot2\nloadrt hm2_eth board_ip=\"{ip}\" config=\"num_stepgens={n}{encoders}\"\n"
             ));
         } else {
             hal.push_str("# Mesa model, board address or channel count is not configured.\n");
@@ -66,7 +69,19 @@ impl Settings {
         );
         let mut changes = Values::new();
         let mut fields = Values::new();
-        let mut hal = self.mesa.header(&mut fields)?;
+        // A smaller card selected for XYZ must not activate or invalidate the five-axis preset.
+        let inactive = count != self.launcher.selected_axis_count
+            && self.mesa.stepgens.is_some_and(|n| n < count);
+        let ready = !inactive
+            && self.mesa.model.is_some()
+            && self.mesa.address.is_some()
+            && self.mesa.stepgens.is_some();
+        let switches = profile.zhulong_z_first.is_some() || self.estop.uses_gpio();
+        require(
+            !self.estop.uses_gpio() || ready || inactive,
+            "启用 Mesa 外置急停前，请先配置控制卡型号、地址和通道数量",
+        )?;
+        let mut hal = self.mesa.header(&mut fields, switches, inactive)?;
         let mut used = BTreeSet::new();
         for (joint, letter) in layout.chars().enumerate() {
             let axis = letter.to_string();
@@ -112,13 +127,30 @@ impl Settings {
                     .parse::<u8>()
                     .map_err(|_| io::Error::other("驱动通道需要非负整数"))?;
                 require(
-                    drive < self.mesa.stepgens.unwrap_or(6) && used.insert(drive),
+                    drive < 6
+                        && (inactive || drive < self.mesa.stepgens.unwrap_or(6))
+                        && used.insert(drive),
                     "驱动通道超出范围或重复",
                 )?;
                 fields.insert(format!("{letter}.drive"), drive.to_string());
             }
         }
         text = axis_parameters::edit(&text, count, &changes)?;
+        if ready && switches {
+            if profile.zhulong_z_first.is_none() {
+                text.push_str("\n[EMCMOT]\nEMCMOT = motmod\nSERVO_PERIOD = 1000000\n");
+            }
+            hal.push_str("\nloadrt [KINS]KINEMATICS\n\
+                loadrt [EMCMOT]EMCMOT servo_period_nsec=[EMCMOT]SERVO_PERIOD num_joints=[KINS]JOINTS\n\
+                setp motion.homing-inhibit true\naddf hm2_7i92.0.read servo-thread\n");
+        }
+        self.estop.render(&mut text, &mut hal, ready)?;
+        profile.homing(&mut text, &mut hal, ready)?;
+        if ready && switches {
+            hal.push_str(
+                "addf motion-command-handler servo-thread\naddf motion-controller servo-thread\n",
+            );
+        }
         fields.extend(axis_parameters::values(&text, count)?);
         for (joint, letter) in layout.chars().enumerate() {
             let section = format!("JOINT_{joint}");
@@ -129,9 +161,13 @@ impl Settings {
             let acceleration = get("MAX_ACCELERATION")?;
             let scale = ini::get(&text, &section, "STEP_SCALE");
             hal.push_str(&format!(
-                "\n# {letter} joint {joint}: maxvel={speed} maxaccel={acceleration} scale={}\n",
-                scale.unwrap_or("unset")
+                "\n# {letter} joint {joint}: maxvel={speed} maxaccel={acceleration} scale={} drive={}\n",
+                scale.unwrap_or("unset"),
+                fields.get(&format!("{letter}.drive")).map_or("unset", String::as_str)
             ));
+            if inactive {
+                continue;
+            }
             if let (Some(model), Some(_), Some(_), Some(channel), Some(scale)) = (
                 &self.mesa.model,
                 self.mesa.address,

@@ -494,9 +494,30 @@ with socket.socket(socket.AF_UNIX) as connection:
 
     launcher.unlink()
     try:
+        entry = root / "launcher.json"
+        estop = root / "estop.json"
+        original = json.loads(entry.read_text())
+        require(original.get("estop") == estop.name, "Missing stop policy reference")
+        require(not json.loads(estop.read_text())["external_enabled"], "Unexpected external input")
+        # Emulate the previous offline layout and verify that migration is additive.
+        previous = {path: path.read_bytes() for path in root.rglob("*")
+                    if path.is_file() and path not in (entry, estop)}
+        estop.unlink()
+        require(subprocess.run([helper, "init"], capture_output=True).returncode != 0,
+                "A referenced stop policy was silently replaced")
+        original.pop("estop")
+        entry.write_text(json.dumps(original))
+        run(helper, "init")
+        require(json.loads(entry.read_text())["estop"] == estop.name and estop.is_file(),
+                "Legacy settings did not gain the stop policy")
+        require(all(path.read_bytes() == data for path, data in previous.items()),
+                "Legacy settings or derived files changed during migration")
         initial = request({"operation": "read", "count": 5})
         require(initial["values"]["axes"] == "XYZBC", "Five-axis JSON defaults unavailable")
+        for index, axis in enumerate("XYZBC"):
+            require(initial["values"][f"{axis}.drive"] == str(index), "Incorrect five-axis drive")
         edit = {"operation": "save", "count": 5, "revision": initial["revision"], "changes": {
+            "Z.drive": "0",
             "X.maxFeed": "120", "X.scale": "320", "X.direction": "negative", "X.drive": "2",
             "mesa.model": "7i92", "mesa.address": "192.0.2.7", "mesa.stepgens": "5",
         }}
@@ -510,7 +531,7 @@ with socket.socket(socket.AF_UNIX) as connection:
         require(json.loads((root / "mesa.json").read_text())["address"] == "192.0.2.7", "Mesa save lost")
         require("MAX_VELOCITY = 2\n" in (root / "generated/axis-5.ini").read_text(), "INI not regenerated")
         require("stepgen.02.position-scale -320" in (root / "generated/axis-5.hal").read_text(), "HAL not regenerated")
-        for target in ("launcher.json", "mesa.json", "motors.json", "X.json", "Y.json", "Z.json", "B.json", "C.json"):
+        for target in ("launcher.json", "mesa.json", "motors.json", "estop.json", "X.json", "Y.json", "Z.json", "B.json", "C.json"):
             doc = request({"operation": "read_json", "target": target})
             require(json.loads(doc["content"]) == json.loads((root / doc["label"]).read_text()), "PA read mismatch")
         require("error" in request({"operation": "read_json", "target": "../mesa.json"}), "Arbitrary path accepted")
@@ -523,6 +544,21 @@ with socket.socket(socket.AF_UNIX) as connection:
         require(request(save)["revision"] != doc["revision"], "PA save did not change revision")
         require("error" in request(save), "PA accepted a stale revision")
         require("stepgen.02.maxvel 4\n" in (root / "generated/axis-5.hal").read_text(), "PA did not regenerate HAL")
+        stop_doc = request({"operation": "read_json", "target": "estop.json"})
+        policy = json.loads(stop_doc["content"])
+        policy["external_enabled"] = True
+        policy["mesa"] = {"gpio": 32, "closed_level": "low"}
+        stop_edit = {"operation": "save_json", "target": "estop.json",
+                     "revision": stop_doc["revision"], "content": json.dumps(policy)}
+        updated = request(stop_edit)
+        require("error" not in updated, "Stop settings did not save")
+        generated = root / "generated/axis-5.hal"
+        require("gpio.032.in_not => estop-latch.0.fault-in" in generated.read_text(),
+                "Missing active-low stop input")
+        stop_edit.update(revision=updated["revision"], content=stop_doc["content"])
+        require("error" not in request(stop_edit), "Software stop did not save")
+        require("gpio.032" not in generated.read_text() and "net software-estop " in generated.read_text(),
+                "Disabled external input still participates in the stop circuit")
         verify_pa_editor(helper)
         require(json.loads((root / "axes/X.json").read_text()) == values, "Editor discard lost saved values")
         require(not launcher.exists(), "Setup activated a machine")

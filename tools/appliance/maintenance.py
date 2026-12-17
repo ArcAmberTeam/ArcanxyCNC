@@ -20,6 +20,7 @@ PA_COMMANDS = (
     ("pa", "manage", "launcher.json"),
     ("pa", "manage", "motors.json"),
     ("pa", "manage", "mesa.json"),
+    ("pa", "manage", "estop.json"),
     *(
         ("pa", "manage", prefix + axis + ".json")
         for axis in "XYZBCxyzbc"

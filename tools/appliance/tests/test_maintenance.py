@@ -186,6 +186,8 @@ class MaintenanceTests(unittest.TestCase):
         for request in (
             "pa manage /etc/shadow",
             "pa manage ../ini",
+            "pa manage ../estop.json",
+            "pa manage estop.json extra",
             "pa manage ini extra",
             "pa manage ini; id",
             "pa manage $(id)",
@@ -238,6 +240,7 @@ class MaintenanceTests(unittest.TestCase):
             "C.json",
             "motors.json",
             "mesa.json",
+            "estop.json",
         ):
             with self.subTest(target=target):
                 with (

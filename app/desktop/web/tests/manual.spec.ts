@@ -22,8 +22,17 @@ async function connect(page: Page, axes = ['X', 'Y', 'Z', 'B', 'C'], overview = 
     }
     Object.assign(window, {
       controlTestCalls: calls,
+      showManualHome: () => {
+        Object.assign(state, { manualHomingAxes: ['B', 'C'], jogMode: 'joint', canConfirmManualHome: true, canCancelManualHome: true })
+        publish(false)
+      },
       cncControl: {
         getState: async () => state,
+        finishManualHome: async (decision: string) => {
+          calls.push({ decision })
+          Object.assign(state, { manualHomingAxes: [] })
+          publish(false)
+        },
         onState: (listener: (state: unknown) => void) => { listeners.add(listener); return () => listeners.delete(listener) },
         startJog: async (request: unknown) => { calls.push(request); publish(true) },
         stopJog: () => { calls.push('stop'); publish(false) },
@@ -115,7 +124,7 @@ test('browser preview stays offline', async ({ page }) => {
   await expect(page.getByRole('heading', { name: '工件坐标' })).toBeVisible()
   await expect(page.getByRole('button', { name: '移动控制', exact: true })).toBeDisabled()
   await expect(page.getByRole('button', { name: '轴配置', exact: true })).toBeDisabled()
-  await expect(page.getByRole('button', { name: '急停', exact: true })).toBeDisabled()
+  await expect(page.getByRole('button', { name: '状态未知', exact: true })).toBeDisabled()
 })
 
 test('manual spindle and coolant controls use explicit operator input', async ({ page }) => {
@@ -147,7 +156,7 @@ test.describe('touch editing', () => {
     await expect(pad).toBeInViewport({ ratio: 1 })
     await expect(key('±')).toBeDisabled()
     await expect(rpm).toHaveCSS('cursor', 'none')
-    const stop = page.getByRole('button', { name: '急停', exact: true })
+    const stop = page.getByRole('button', { name: '未急停', exact: true })
     expect((await stop.boundingBox())!.x + (await stop.boundingBox())!.width).toBeLessThan((await pad.boundingBox())!.x)
     for (const digit of ['9', '0', '0', '.', '5']) await key(digit).tap()
     await expect(rpm).toHaveValue('800')
@@ -251,7 +260,7 @@ test('three-axis machines omit rotary controls and estop is wired', async ({ pag
   await connect(page, ['X', 'Y', 'Z'])
   await expect(page.getByRole('button', { name: 'B 轴正向' })).toHaveCount(0)
   await expect(page.getByRole('button', { name: 'C 轴负向' })).toHaveCount(0)
-  await page.getByRole('button', { name: '急停', exact: true }).click()
+  await page.getByRole('button', { name: '未急停', exact: true }).click()
   const calls = await page.evaluate(() => (window as unknown as { controlTestCalls: unknown[] }).controlTestCalls)
   expect(calls).toContain('estop')
 })
@@ -413,4 +422,30 @@ test('a failed profile status read disables applying and can be refreshed', asyn
   await refresh.click()
   await expect(save).toBeEnabled()
   await expect(page.getByRole('alert')).toHaveCount(0)
+})
+
+test('manual home holds one rotary joint and waits for explicit zero confirmation', async ({ page }) => {
+  await page.setViewportSize({ width: 1024, height: 600 })
+  await connect(page)
+  const dialog = page.getByRole('dialog', { name: '手动回零轴' })
+  await expect(dialog).toHaveCount(0)
+  await page.evaluate(() => (window as unknown as { showManualHome(): void }).showManualHome())
+  await expect(dialog).toBeVisible()
+  await expect(dialog.getByRole('group')).toHaveCount(2)
+  const confirm = dialog.getByRole('button', { name: '确认', exact: true })
+  for (const axis of ['B', 'C']) {
+    const key = dialog.getByRole('button', { name: axis + ' 轴负向微调' })
+    await key.focus()
+    await page.keyboard.down('Space')
+    await expect(confirm).toBeDisabled()
+    await page.keyboard.up('Space')
+    await expect(confirm).toBeEnabled()
+  }
+  await confirm.click()
+  await expect(dialog).toHaveCount(0)
+  const calls = await page.evaluate(() => (window as unknown as { controlTestCalls: unknown[] }).controlTestCalls)
+  expect(calls.slice(-5)).toEqual([
+    { axis: 'B', direction: -1, feedRate: 30 }, 'stop',
+    { axis: 'C', direction: -1, feedRate: 30 }, 'stop', { decision: 'confirm' },
+  ])
 })

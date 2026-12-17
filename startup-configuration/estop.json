@@ -1,0 +1,10 @@
+{
+  "external_enabled": false,
+  "connection": "mesa",
+  "self_locking": true,
+  "button_type": "normally_open",
+  "mesa": {
+    "gpio": 32,
+    "closed_level": null
+  }
+}

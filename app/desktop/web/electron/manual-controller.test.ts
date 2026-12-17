@@ -383,3 +383,44 @@ test('spindle readback is independent of the target and commands use current lim
     { action: 'spindle.reverse', payload: { speed: 700 } },
   ])
 })
+
+test('manual home requires a fresh eligible joint session and an explicit decision', async () => {
+  const { controller, peer, advance } = await setup()
+  await assert.rejects(controller.finishManualHome('confirm'))
+  Object.assign(peer.snapshot, {
+    manualHomingAxes: ['B', 'C'], kinematicsModel: 'trivkins', jointCount: 5, motionMode: 'joint',
+    jointMap: { X: [0], Y: [1], Z: [2], B: [3], C: [4] },
+    capabilities: { ...peer.snapshot.capabilities, 'machine.manual-home-confirm': true, 'machine.manual-home-cancel': true },
+  })
+  await controller.poll()
+  assert.deepEqual(controller.state.manualHomingAxes, ['B', 'C'])
+  await assert.rejects(controller.finishManualHome(true))
+  await assert.rejects(controller.start({ axis: 'X', direction: 1, feedRate: 15 }))
+  await assert.rejects(controller.start({ axis: 'B', direction: 1, feedRate: 60 }))
+  await controller.start({ axis: 'C', direction: -1, feedRate: 30 })
+  assert.deepEqual(peer.requests.at(-1)?.params.payload, {
+    axis: 'C', direction: -1, mode: 'joint', joint: 4, manualHoming: true, velocity: 0.5, increment: 0,
+  })
+  await assert.rejects(controller.finishManualHome('confirm'))
+  await controller.stop()
+  await controller.poll()
+  await controller.finishManualHome('confirm')
+  assert.deepEqual(peer.requests.at(-1)?.params, { action: 'machine.manual-home-confirm', payload: { confirmed: true } })
+  advance(600)
+  controller.watchdog()
+  await assert.rejects(controller.finishManualHome('confirm'))
+  assert.deepEqual(controller.state.manualHomingAxes, [])
+})
+
+test('the confirmed five-axis cycle starts only an already homed program after reset', async () => {
+  const { controller, peer } = await setup()
+  Object.assign(peer.snapshot, { file: 'part.ngc', estop: true })
+  Object.assign(peer.snapshot.capabilities, { 'program.run-homed': true })
+  await controller.poll()
+  await assert.rejects(controller.startCycle('part.ngc'))
+  peer.snapshot.estop = false
+  await controller.poll()
+  assert.equal(peer.requests.filter(item => item.method === 'command.execute').length, 0)
+  await controller.startCycle('part.ngc')
+  assert.deepEqual(peer.requests.at(-1)?.params, { action: 'program.run-homed', payload: { file: 'part.ngc' } })
+})

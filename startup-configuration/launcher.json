@@ -16,7 +16,15 @@
     "5": {
       "axes": "XYZBC",
       "ini": "generated/axis-5.ini",
-      "hal": "generated/axis-5.hal"
+      "hal": "generated/axis-5.hal",
+      "Manual-homing": [
+        "B",
+        "C"
+      ],
+      "zhulong_z_first": {
+        "xy_search_mm_s": 5,
+        "z_search_mm_s": 2
+      }
     }
   },
   "axis_files": {
@@ -27,5 +35,6 @@
     "B": "axes/B.json"
   },
   "motors": "motors.json",
-  "mesa": "mesa.json"
+  "mesa": "mesa.json",
+  "estop": "estop.json"
 }
