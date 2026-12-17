@@ -111,6 +111,8 @@ class Controller:
             return self._config.homing_message
         if self._snapshot["estop"]:
             return "回零不可用：急停未解除"
+        if self._config.z_first and not self._switches_clear():
+            return "回零不可用：请检查限位开关和驱动报警"
         if not self._snapshot["powered"]:
             return "回零不可用：机床未使能"
         if self._snapshot["busy"] or self._jogs or self._steps:
@@ -188,8 +190,11 @@ class Controller:
                 kind, message = error
                 is_error = kind in (self._constant("NML_ERROR"), self._constant("OPERATOR_ERROR"))
                 self._errors.append({"kind": int(kind), "message": str(message), "error": is_error})
-                if is_error:
+                if is_error and self._manual_pending:
                     self._manual_pending = ""
+                    if self._jogs and self._action != "jog.stop":
+                        self.stop_jog()
+                        return self.snapshot
                 if is_error and not self._steps:
                     report("controller", "native_error", str(message), {"action": self._action})
                 if is_error and self._steps:
@@ -247,6 +252,8 @@ class Controller:
             return
         if name == "homing":
             self._guard("idle")
+            if self._config.z_first:
+                self._require(self._switches_clear(), "请先检查限位开关和驱动报警")
             self._require(not self._snapshot["limitOverride"], "回零禁止限位覆盖")
             self._require(self._snapshot["spindleDirection"] == 0, "回零要求主轴已停止")
             self._require(
@@ -552,6 +559,12 @@ class Controller:
     def _automatic_axes_ready(self):
         return all(self._snapshot["homed"][j] for j in self._config.home_all_joints)
 
+    def _switches_clear(self):
+        return not any(
+            j.get("min_hard_limit") or j.get("max_hard_limit") or j.get("fault")
+            for j in self._stat.joint[: self._stat.joints]
+        )
+
     def _manual_context(self):
         s = self._snapshot
         return bool(
@@ -571,10 +584,7 @@ class Controller:
             and s["angularUnits"] == 1
             and not s["limitOverride"]
             and s["spindleDirection"] == 0
-            and not any(
-                j.get("min_hard_limit") or j.get("max_hard_limit") or j.get("fault")
-                for j in self._stat.joint[: self._stat.joints]
-            )
+            and self._switches_clear()
         )
 
     def _staged_home(self, steps):
@@ -582,6 +592,7 @@ class Controller:
             self._snapshot["axes"] == list("XYZ" + self._config.manual_axes),
             "实机轴与回零方案不匹配",
         )
+        self._require(self._switches_clear(), "请先检查限位开关和驱动报警")
         clear = self._step(
             "unhome", -1, guard="homing", expected=lambda: not any(self._snapshot["homed"])
         )
@@ -960,6 +971,10 @@ class Controller:
             velocity = self._number(payload.get("velocity"), "点动速度 (机床单位/秒)", 0, limit)
             self._require(velocity > 0, "点动速度必须大于零")
             increment = self._number(payload.get("increment", 0), "点动步距", 0)
+            self._require(
+                payload.get("manualHoming", False) is bool(self._manual_pending),
+                "手动回零阶段已变化，拒绝过期点动",
+            )
             if self._manual_pending:
                 self._guard("manualHome")
                 self._require(
@@ -1246,7 +1261,7 @@ class Controller:
                 or (s["estop"] and not s["powered"] and s["taskState"] == "estop")
             )
             and home_all_ready
-            and not (self._config.z_first and s["estop"])
+            and not (self._config.z_first and (s["estop"] or not self._switches_clear()))
             and not s["limitOverride"]
             and s["spindleDirection"] == 0
             and not (self._cam_job and self._cam_job["state"] in ACTIVE)
@@ -1279,7 +1294,10 @@ class Controller:
             "motion.mode": idle and free,
             "mode.joint": idle and free,
             "mode.world": homed_idle and free,
-            "machine.home-all": idle and free and home_all_ready,
+            "machine.home-all": idle
+            and free
+            and home_all_ready
+            and (not self._config.z_first or can_power_home),
             "machine.unhome-all": idle and free,
             "home": idle and free and home_ready,
             "unhome": idle and free,

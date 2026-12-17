@@ -398,6 +398,9 @@ test('manual home requires a fresh eligible joint session and an explicit decisi
   await assert.rejects(controller.start({ axis: 'X', direction: 1, feedRate: 15 }))
   await assert.rejects(controller.start({ axis: 'B', direction: 1, feedRate: 60 }))
   await controller.start({ axis: 'C', direction: -1, feedRate: 30 })
+  assert.deepEqual(peer.requests.at(-1)?.params.payload, {
+    axis: 'C', direction: -1, mode: 'joint', joint: 4, manualHoming: true, velocity: 0.5, increment: 0,
+  })
   await assert.rejects(controller.finishManualHome('confirm'))
   await controller.stop()
   await controller.poll()

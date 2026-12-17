@@ -50,7 +50,7 @@ export class ManualController {
   private localCommandError = ''
   private nextConnect = 0
   private closed = false
-  private jogTarget?: { axis: JogAxis; mode: 'joint' | 'world'; joint?: number; units: number }
+  private jogTarget?: { axis: JogAxis; mode: 'joint' | 'world'; joint?: number; units: number; manual: string }
 
   constructor(
     private transport: ControlTransport,
@@ -98,6 +98,7 @@ export class ManualController {
     if (!data.connected) reason = '控制服务已连接，LinuxCNC 尚未就绪'
     else if (data.estop !== false) reason = '机床处于急停状态'
     else if (data.powered !== true) reason = '机床尚未启动'
+    else if (typeof data.homingMessage === 'string' && data.homingMessage && capabilities['jog.start'] !== true && !this.held) reason = data.homingMessage
     else if (data.motionMode !== 'world' && data.motionMode !== 'joint') reason = '机床运动模式未知'
     else if (!positive(data.linearUnits) || !positive(data.angularUnits)) reason = '机床单位信息不可用'
     else if (capabilities['jog.start'] !== true && !this.held) reason = '当前机床状态不允许点动'
@@ -131,6 +132,7 @@ export class ManualController {
   private sameJogTarget() {
     const target = this.jogTarget
     return !!target && this.snapshot.motionMode === target.mode
+      && this.state.manualHomingAxes.join('') === target.manual
       && (target.mode !== 'joint' || mappedJoint(this.snapshot, target.axis) === target.joint)
       && ('ABC'.includes(target.axis) ? this.snapshot.angularUnits : this.snapshot.linearUnits) === target.units
   }
@@ -202,7 +204,7 @@ export class ManualController {
     const joint = mode === 'joint' ? mappedJoint(this.snapshot, axis) : undefined
     if (mode === 'joint' && joint === undefined) throw new Error('当前轴没有唯一的关节映射')
     const generation = ++this.generation
-    this.jogTarget = { axis, mode, joint, units }
+    this.jogTarget = { axis, mode, joint, units, manual: manual.join('') }
     this.held = true
     this.starting = true
     this.localCommandError = ''
@@ -212,6 +214,7 @@ export class ManualController {
       const result = await this.transport.request('command.execute', {
         action: 'jog.start', payload: {
           axis, direction, mode, ...(mode === 'joint' ? { joint } : {}),
+          ...(manual.length ? { manualHoming: true } : {}),
           velocity: feedRate * units / 60, increment: 0,
         },
       }, () => generation === this.generation && this.held && this.sameJogTarget() && this.fresh()

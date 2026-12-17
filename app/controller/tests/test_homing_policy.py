@@ -575,7 +575,7 @@ class StagedHomingTests(unittest.TestCase):
         vendor, controller = self.pending()
         confirm = "machine.manual-home-confirm"
         payload = {"confirmed": True}
-        jog = {"axis": "B", "velocity": 0.5, "direction": -1}
+        jog = {"axis": "B", "velocity": 0.5, "direction": -1, "manualHoming": True}
         self.assertFalse(controller.dispatch("jog.start", {**jog, "axis": "Z"}))
         self.assertFalse(controller.dispatch("jog.start", {**jog, "velocity": 2}))
         self.assertFalse(controller.dispatch(confirm, {"confirmed": 1}))
@@ -615,6 +615,24 @@ class StagedHomingTests(unittest.TestCase):
                 controller.dispatch("machine.manual-home-confirm", {"confirmed": True})
             )
             self.assertEqual(len(vendor.calls), 2)
+
+    def test_manual_jog_cannot_become_an_ordinary_jog_after_cancellation(self):
+        vendor, controller = self.pending()
+        jog = {"axis": "C", "velocity": 0.5, "direction": 1}
+        self.assertFalse(controller.dispatch("jog.start", jog))
+        self.assertTrue(controller.dispatch("machine.manual-home-cancel"))
+        self.assertFalse(controller.dispatch("jog.start", {**jog, "manualHoming": True}))
+        self.assertEqual(len(vendor.calls), 2)
+
+    def test_switch_after_unhome_prevents_search(self):
+        vendor = z_first_profile()
+        controller = Controller(module=vendor)
+        payload = {"clearanceConfirmed": True}
+        self.assertTrue(controller.dispatch("machine.power-and-home", payload))
+        vendor.confirm()
+        vendor.status.joint[2]["min_hard_limit"] = True
+        self.assertEqual(controller.poll()["commandState"], "error")
+        self.assertEqual(vendor.calls, [("unhome", (-1,))])
 
     def test_no_shortcuts_or_unverified_plans(self):
         vendor = z_first_profile()
