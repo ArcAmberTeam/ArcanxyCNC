@@ -461,6 +461,7 @@ fn live_profile_is_gated_and_wires_each_step_generator_once() {
         );
     }
     assert!(!settings.render(3).unwrap().hal.contains(".position-cmd"));
+    let jog_ini = output.ini;
     settings.launcher.mode = "ready".into();
     assert!(settings.render(5).is_err());
     let v = &mut settings.launcher.verification;
@@ -469,6 +470,12 @@ fn live_profile_is_gated_and_wires_each_step_generator_once() {
     v.homing_speeds = true;
     let output = settings.render(5).unwrap();
     assert!(output.hal.contains("motion.homing-inhibit false"));
+    for (mode, ini) in [("jog", &jog_ini), ("ready", &output.ini)] {
+        for i in 0..5 {
+            let value = crate::ini::get(ini, &format!("JOINT_{i}"), "VOLATILE_HOME").unwrap();
+            assert_eq!(value.parse::<i32>(), Ok(1), "{mode} joint {i}");
+        }
+    }
     assert_eq!(
         crate::ini::get(&output.ini, "JOINT_2", "MAX_VELOCITY"),
         Some("2")

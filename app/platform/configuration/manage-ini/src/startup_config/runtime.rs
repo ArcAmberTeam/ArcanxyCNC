@@ -115,7 +115,8 @@ impl Settings {
             }
             *text = ini::set(text, &joint, "MIN_FERROR", "0.05")?;
             *text = ini::set(text, &joint, "FERROR", "0.25")?;
-            *text = ini::set(text, &joint, "VOLATILE_HOME", "YES")?;
+            // LinuxCNC 2.9 reads VOLATILE_HOME as an integer, unlike HOME_USE_INDEX.
+            *text = ini::set(text, &joint, "VOLATILE_HOME", "1")?;
         }
         for section in ["TRAJ", "DISPLAY"] {
             for (unit, speed) in [("LINEAR", linear), ("ANGULAR", angular)] {
