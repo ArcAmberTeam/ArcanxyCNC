@@ -456,7 +456,7 @@ fn live_profile_is_gated_and_wires_each_step_generator_once() {
             assert_eq!(output.hal.matches(&pair).count(), 1);
         }
         assert_eq!(
-            ini::get(&output.ini, &format!("JOINT_{i}"), "MAX_VELOCITY"),
+            crate::ini::get(&output.ini, &format!("JOINT_{i}"), "MAX_VELOCITY"),
             Some("0.5")
         );
     }
@@ -469,9 +469,12 @@ fn live_profile_is_gated_and_wires_each_step_generator_once() {
     v.homing_speeds = true;
     let output = settings.render(5).unwrap();
     assert!(output.hal.contains("motion.homing-inhibit false"));
-    assert_eq!(ini::get(&output.ini, "JOINT_2", "MAX_VELOCITY"), Some("2"));
     assert_eq!(
-        ini::get(&output.ini, "BETTERCNC_HOMING", "MOTOR_DIRECTIONS_VERIFIED"),
+        crate::ini::get(&output.ini, "JOINT_2", "MAX_VELOCITY"),
+        Some("2")
+    );
+    assert_eq!(
+        crate::ini::get(&output.ini, "BETTERCNC_HOMING", "MOTOR_DIRECTIONS_VERIFIED"),
         Some("YES")
     );
     settings.change(5, changes(&[("X.maxFeed", "60")])).unwrap();

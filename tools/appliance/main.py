@@ -44,7 +44,9 @@ def main():
     commands.add_parser(
         "plan", help="Show fixed paths and account policy without changing the host"
     )
-    commands.add_parser("verify-homing", help="Check the installed LinuxCNC and homing module ABI")
+    commands.add_parser(
+        "verify-homing", help="Check the installed LinuxCNC and homing module ABI"
+    )
     commands.add_parser(
         "provision",
         help="Idempotently create dedicated accounts and system data directories",
