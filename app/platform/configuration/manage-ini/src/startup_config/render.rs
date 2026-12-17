@@ -13,7 +13,7 @@ pub(super) struct Rendered {
 }
 
 impl Mesa {
-    fn header(&self, values: &mut Values, switches: bool) -> io::Result<String> {
+    fn header(&self, values: &mut Values, switches: bool, inactive: bool) -> io::Result<String> {
         let mut hal =
             String::from("# Commissioning parameters only. No enable or motion connections.\n");
         if let Some(model) = &self.model {
@@ -36,7 +36,9 @@ impl Mesa {
             require((1..=6).contains(&n), "步进通道数量应为 1 到 6")?;
             values.insert("mesa.stepgens".into(), n.to_string());
         }
-        if let (Some(_), Some(ip), Some(n)) = (&self.model, self.address, self.stepgens) {
+        if inactive {
+            hal.push_str("# This inactive profile needs more step generators.\n");
+        } else if let (Some(_), Some(ip), Some(n)) = (&self.model, self.address, self.stepgens) {
             let encoders = if switches { " num_encoders=0" } else { "" };
             hal.push_str(&format!(
                 "loadrt hostmot2\nloadrt hm2_eth board_ip=\"{ip}\" config=\"num_stepgens={n}{encoders}\"\n"
@@ -67,9 +69,12 @@ impl Settings {
         );
         let mut changes = Values::new();
         let mut fields = Values::new();
+        // A smaller card selected for XYZ must not activate or invalidate the five-axis preset.
+        let inactive = count != self.launcher.selected_axis_count
+            && self.mesa.stepgens.is_some_and(|n| n < count);
         let mut hal = self
             .mesa
-            .header(&mut fields, profile.zhulong_z_first.is_some())?;
+            .header(&mut fields, profile.zhulong_z_first.is_some(), inactive)?;
         let mut used = BTreeSet::new();
         for (joint, letter) in layout.chars().enumerate() {
             let axis = letter.to_string();
@@ -115,7 +120,9 @@ impl Settings {
                     .parse::<u8>()
                     .map_err(|_| io::Error::other("驱动通道需要非负整数"))?;
                 require(
-                    drive < self.mesa.stepgens.unwrap_or(6) && used.insert(drive),
+                    drive < 6
+                        && (inactive || drive < self.mesa.stepgens.unwrap_or(6))
+                        && used.insert(drive),
                     "驱动通道超出范围或重复",
                 )?;
                 fields.insert(format!("{letter}.drive"), drive.to_string());
@@ -125,7 +132,8 @@ impl Settings {
         profile.homing(
             &mut text,
             &mut hal,
-            self.mesa.model.is_some()
+            !inactive
+                && self.mesa.model.is_some()
                 && self.mesa.address.is_some()
                 && self.mesa.stepgens.is_some(),
         )?;
@@ -139,9 +147,13 @@ impl Settings {
             let acceleration = get("MAX_ACCELERATION")?;
             let scale = ini::get(&text, &section, "STEP_SCALE");
             hal.push_str(&format!(
-                "\n# {letter} joint {joint}: maxvel={speed} maxaccel={acceleration} scale={}\n",
-                scale.unwrap_or("unset")
+                "\n# {letter} joint {joint}: maxvel={speed} maxaccel={acceleration} scale={} drive={}\n",
+                scale.unwrap_or("unset"),
+                fields.get(&format!("{letter}.drive")).map_or("unset", String::as_str)
             ));
+            if inactive {
+                continue;
+            }
             if let (Some(model), Some(_), Some(_), Some(channel), Some(scale)) = (
                 &self.mesa.model,
                 self.mesa.address,

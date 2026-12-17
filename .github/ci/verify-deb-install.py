@@ -496,7 +496,10 @@ with socket.socket(socket.AF_UNIX) as connection:
     try:
         initial = request({"operation": "read", "count": 5})
         require(initial["values"]["axes"] == "XYZBC", "Five-axis JSON defaults unavailable")
+        for index, axis in enumerate("XYZBC"):
+            require(initial["values"][f"{axis}.drive"] == str(index), "Incorrect five-axis drive")
         edit = {"operation": "save", "count": 5, "revision": initial["revision"], "changes": {
+            "Z.drive": "0",
             "X.maxFeed": "120", "X.scale": "320", "X.direction": "negative", "X.drive": "2",
             "mesa.model": "7i92", "mesa.address": "192.0.2.7", "mesa.stepgens": "5",
         }}

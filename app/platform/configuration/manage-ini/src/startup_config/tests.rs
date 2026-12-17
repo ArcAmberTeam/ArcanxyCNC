@@ -123,8 +123,21 @@ fn z_first_plan_is_inhibited_and_keeps_both_limits_per_joint() {
             ]),
         )
         .unwrap();
+    for (index, axis) in "XYZBC".chars().enumerate() {
+        let key = format!("{axis}.scale");
+        settings
+            .change(5, changes(&[(&key, &(100 + index).to_string())]))
+            .unwrap();
+    }
     let result = settings.render(5).unwrap();
-    let get = |section, key| crate::ini::get(&result.ini, section, key).unwrap();
+    for (index, axis) in "XYZBC".chars().enumerate() {
+        assert_eq!(result.values[&format!("{axis}.drive")], index.to_string());
+        assert!(result.hal.contains(&format!(
+            "stepgen.{index:02}.position-scale {}\n",
+            100 + index
+        )));
+    }
+    let get = |section: &str, key: &str| crate::ini::get(&result.ini, section, key).unwrap();
     assert_eq!(get("BETTERCNC_HOMING", "MANUAL_HOMING"), "BC");
     assert_eq!(get("BETTERCNC_HOMING", "HOMING_SPEEDS_VERIFIED"), "NO");
     for (i, seq, offset, search, latch, min, max) in [
@@ -191,4 +204,27 @@ fn staged_plan_rejects_conflicts_and_preserves_legacy_profiles() {
         settings.change(5, changes(&[(field, value)])).unwrap();
         assert!(settings.render(5).is_err());
     }
+}
+
+#[test]
+fn smaller_card_keeps_dormant_five_axis_mapping_without_writing_its_pins() {
+    let mut settings = defaults();
+    settings
+        .change(
+            3,
+            changes(&[
+                ("mesa.model", "7i92"),
+                ("mesa.stepgens", "3"),
+                ("mesa.address", "192.0.2.4"),
+            ]),
+        )
+        .unwrap();
+    let inactive = settings.render(5).unwrap();
+    assert_eq!(inactive.values["C.drive"], "4");
+    assert!(inactive
+        .hal
+        .lines()
+        .all(|line| line.is_empty() || line.starts_with('#')));
+    settings.change(5, Values::new()).unwrap();
+    assert!(settings.render(5).is_err());
 }

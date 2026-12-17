@@ -32,7 +32,11 @@ struct Profile {
     axes: String,
     ini: String,
     hal: String,
-    #[serde(default, rename = "Manual-homing", skip_serializing_if = "Vec::is_empty")]
+    #[serde(
+        default,
+        rename = "Manual-homing",
+        skip_serializing_if = "Vec::is_empty"
+    )]
     manual_homing: Vec<char>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     zhulong_z_first: Option<homing::ZFirst>,
