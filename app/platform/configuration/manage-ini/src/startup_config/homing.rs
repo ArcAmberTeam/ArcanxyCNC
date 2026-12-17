@@ -13,6 +13,60 @@ pub(super) struct ZFirst {
 
 const SECTION: &str = "BETTERCNC_HOMING";
 
+//--------//
+// BEGIN: LimitInputs
+#[derive(Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub(super) struct LimitInputs {
+    x_neg: u8,
+    x_pos: u8,
+    y_neg: u8,
+    y_pos: u8,
+    z_neg: u8,
+    z_pos: u8,
+}
+
+// Older installations used this fixed wiring before the map was editable.
+impl Default for LimitInputs {
+    fn default() -> Self {
+        Self {
+            x_neg: 20,
+            x_pos: 23,
+            y_neg: 21,
+            y_pos: 24,
+            z_neg: 22,
+            z_pos: 31,
+        }
+    }
+}
+
+impl LimitInputs {
+    fn axes(&self) -> [(char, u8, u8); 3] {
+        [
+            ('x', self.x_neg, self.x_pos),
+            ('y', self.y_neg, self.y_pos),
+            ('z', self.z_neg, self.z_pos),
+        ]
+    }
+
+    pub(super) fn validate(&self, stop: Option<u8>) -> io::Result<()> {
+        let mut used = std::collections::BTreeSet::new();
+        for (_, neg, pos) in self.axes() {
+            for pin in [neg, pos] {
+                require(
+                    (20..=33).contains(&pin),
+                    "烛龙限位输入必须使用 GPIO20 至 GPIO33",
+                )?;
+                require(used.insert(pin), "限位 GPIO 不能重复")?;
+                require(Some(pin) != stop, "限位与外置急停不能共用 GPIO")?;
+            }
+        }
+        Ok(())
+    }
+}
+// END: LimitInputs
+//--------//
+
 fn number(text: &str, section: &str, key: &str) -> io::Result<f64> {
     ini::get(text, section, key)
         .and_then(|value| value.parse::<f64>().ok())
@@ -36,7 +90,12 @@ fn home_values(text: &mut String, joint: &str, sequence: &str, offset: &str) -> 
 //--------//
 // BEGIN: HomingPlan
 impl Profile {
-    pub(super) fn homing(&self, text: &mut String, hal: &mut String, mesa: bool) -> io::Result<()> {
+    pub(super) fn homing(
+        &self,
+        text: &mut String,
+        hal: &mut String,
+        inputs: Option<&LimitInputs>,
+    ) -> io::Result<()> {
         let manual: String = self.manual_homing.iter().collect();
         if manual.is_empty() && self.zhulong_z_first.is_none() {
             return Ok(());
@@ -71,8 +130,8 @@ impl Profile {
         }
         if let Some(plan) = &self.zhulong_z_first {
             plan.render(text)?;
-            if mesa {
-                switch_inputs(hal);
+            if let Some(inputs) = inputs {
+                switch_inputs(hal, inputs);
             }
         }
         Ok(())
@@ -148,12 +207,9 @@ impl ZFirst {
 // END: HomingPlan
 //--------//
 
-fn switch_inputs(hal: &mut String) {
+fn switch_inputs(hal: &mut String, inputs: &LimitInputs) {
     hal.push_str("loadrt debounce cfg=6\nsetp debounce.0.delay 5\naddf debounce.0 servo-thread\n");
-    for (joint, (axis, neg, pos)) in [('x', 20, 23), ('y', 21, 24), ('z', 22, 31)]
-        .into_iter()
-        .enumerate()
-    {
+    for (joint, (axis, neg, pos)) in inputs.axes().into_iter().enumerate() {
         hal.push_str(&format!(
             "setp joint.{joint}.home-backoff-vel [JOINT_{joint}]HOME_BACKOFF_VEL\n"
         ));

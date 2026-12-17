@@ -8,8 +8,8 @@
     "acceleration": "50"
   },
   "5": {
-    "maxFeed": "300",
-    "acceleration": "50",
+    "maxFeed": "120",
+    "acceleration": "10",
     "measuredTravel": "210",
     "min": "0",
     "max": "200"

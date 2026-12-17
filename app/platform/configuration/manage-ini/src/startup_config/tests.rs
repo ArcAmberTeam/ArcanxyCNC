@@ -33,7 +33,10 @@ fn checkout_contains_every_reference_and_generates_only_offline_defaults() {
     for (count, layout) in LAYOUTS {
         let result = settings.render(count).unwrap();
         assert_eq!(result.values["axes"], layout);
-        assert_eq!(result.values["X.maxFeed"], "300");
+        assert_eq!(
+            result.values["X.maxFeed"],
+            if count == 5 { "120" } else { "300" }
+        );
         assert!(result.ini.contains("MOTOR_DIRECTIONS_VERIFIED = NO"));
         assert!(result
             .hal
@@ -142,9 +145,9 @@ fn z_first_plan_is_inhibited_and_keeps_both_limits_per_joint() {
     assert_eq!(get("BETTERCNC_HOMING", "MANUAL_HOMING"), "BC");
     assert_eq!(get("BETTERCNC_HOMING", "HOMING_SPEEDS_VERIFIED"), "NO");
     for (i, seq, offset, search, latch, min, max) in [
-        (0, "2", "-5", "-5", "-0.5", "0", "200"),
-        (1, "2", "-5", "-5", "-0.5", "0", "240"),
-        (2, "1", "5", "2", "0.5", "-40", "0"),
+        (0, "2", "-5", "-2", "-0.5", "0", "200"),
+        (1, "2", "-5", "-2", "-0.5", "0", "240"),
+        (2, "1", "5", "1", "0.5", "-40", "0"),
         (3, "101", "0", "0", "0", "-90", "90"),
         (4, "101", "0", "0", "0", "-90", "90"),
     ] {
@@ -307,6 +310,52 @@ fn external_fault_requires_a_separate_reset_and_has_one_enable_writer() {
             }
         }
     }
+}
+
+#[test]
+fn limit_map_defaults_match_legacy_and_edits_keep_the_home_side() {
+    let mut s = with_mesa();
+    let original = s.render(5).unwrap();
+    let mut doc = serde_json::to_value(&s.mesa).unwrap();
+    let mut legacy = doc.clone();
+    legacy.as_object_mut().unwrap().remove("limit_inputs");
+    s.mesa = serde_json::from_value(legacy.clone()).unwrap();
+    assert_eq!(original.hal, s.render(5).unwrap().hal);
+    doc["limit_inputs"]["z_pos"] = json!(33);
+    s.mesa = serde_json::from_value(doc.clone()).unwrap();
+    let edited = s.render(5).unwrap();
+    assert!(edited
+        .hal
+        .contains("z-pos-raw hm2_7i92.0.gpio.033.in => debounce.0.5.in"));
+    assert!(edited
+        .hal
+        .contains("joint.2.pos-lim-sw-in joint.2.home-sw-in"));
+    assert!(!edited.hal.contains("gpio.031"));
+    assert!(edited.ini.contains("SWITCH_INPUTS_VERIFIED = NO"));
+    assert!(s
+        .document(
+            documents::Edit::SaveJson {
+                target: "mesa.json".into(),
+                revision: s.revision().unwrap(),
+                content: legacy.to_string(),
+            },
+            Path::new("/unused")
+        )
+        .is_err());
+    assert!(s.render(5).unwrap().hal.contains("gpio.033"));
+    for value in [19, 20, 22, 34] {
+        doc["limit_inputs"]["z_pos"] = json!(value);
+        let mut invalid = defaults();
+        invalid.mesa = serde_json::from_value(doc.clone()).unwrap();
+        invalid.mesa.address = None;
+        assert!(invalid.render(5).is_err());
+    }
+    doc["limit_inputs"].as_object_mut().unwrap().remove("y_pos");
+    assert!(serde_json::from_value::<Mesa>(doc).is_err());
+    s.estop = serde_json::from_value(json!({"external_enabled":true,"connection":"mesa",
+        "self_locking":true,"button_type":"normally_open","mesa":{"gpio":33,"closed_level":"low"}}))
+    .unwrap();
+    assert!(s.render(5).is_err());
 }
 
 #[test]

@@ -62,6 +62,8 @@ struct Mesa {
     model: Option<String>,
     address: Option<std::net::Ipv4Addr>,
     stepgens: Option<u8>,
+    #[serde(default)]
+    limit_inputs: homing::LimitInputs,
 }
 
 #[derive(Serialize)]

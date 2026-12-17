@@ -47,7 +47,7 @@ pub(crate) fn fields(name: &str, installed: bool) -> Vec<Hint> {
                 hint(
                     "zhulong_z_first",
                     "烛龙 V2 · Z 正向完成后 XY 负向同时回零",
-                    r#"{"xy_search_mm_s": 5, "z_search_mm_s": 2}"#,
+                    r#"{"xy_search_mm_s": 2, "z_search_mm_s": 1}"#,
                 ),
                 hint("axes", "轴顺序 · XYZ / XYZC / XYZBC", "\"\""),
                 hint("ini", "该方案生成的 INI 路径", "\"\""),
@@ -96,8 +96,23 @@ pub(crate) fn fields(name: &str, installed: bool) -> Vec<Hint> {
         "mesa.json" => {
             return vec![
                 hint("model", "控制卡型号 · 7i92 或 null", "null"),
-                hint("address", "控制卡 IPv4 地址或 null", "null"),
+                hint(
+                    "address",
+                    "控制卡 IPv4 地址 · 烛龙 V2 示例 10.10.10.10，未配置填 null",
+                    "null",
+                ),
                 hint("stepgens", "步进通道数量 · 1 至 6 或 null", "null"),
+                hint(
+                    "limit_inputs",
+                    "烛龙 V2 · 六个限位 GPIO，不能与已启用的急停共用",
+                    r#"{"x_neg":20,"x_pos":23,"y_neg":21,"y_pos":24,"z_neg":22,"z_pos":31}"#,
+                ),
+                hint("x_neg", "X 负限位及回零 · GPIO 20–33", "20"),
+                hint("x_pos", "X 正限位 · GPIO 20–33", "23"),
+                hint("y_neg", "Y 负限位及回零 · GPIO 20–33", "21"),
+                hint("y_pos", "Y 正限位 · GPIO 20–33", "24"),
+                hint("z_neg", "Z 负限位 · GPIO 20–33", "22"),
+                hint("z_pos", "Z 正限位及回零 · GPIO 20–33", "31"),
             ]
         }
         _ => {}

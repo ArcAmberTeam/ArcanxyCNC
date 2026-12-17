@@ -1,6 +1,6 @@
 {
   "5": {
-    "maxFeed": "60",
+    "maxFeed": "30",
     "acceleration": "2",
     "measuredTravel": "180",
     "min": "-90",

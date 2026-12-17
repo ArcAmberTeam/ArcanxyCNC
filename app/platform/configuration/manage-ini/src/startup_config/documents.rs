@@ -87,7 +87,15 @@ impl Settings {
         match name {
             "launcher.json" => self.launcher = serde_json::from_str(content)?,
             "motors.json" => self.motors = serde_json::from_str(content)?,
-            "mesa.json" => self.mesa = serde_json::from_str(content)?,
+            "mesa.json" => {
+                // Accept legacy files on disk, but never reset a custom map by omission on save.
+                let value: serde_json::Value = serde_json::from_str(content)?;
+                require(
+                    value.get("limit_inputs").is_some(),
+                    "请保留完整的限位 GPIO 配置",
+                )?;
+                self.mesa = serde_json::from_str(content)?;
+            }
             super::estop::FILE => self.estop = serde_json::from_str(content)?,
             _ => {
                 let key = self.axis_key(name)?;

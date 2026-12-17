@@ -77,6 +77,7 @@ impl Settings {
             && self.mesa.address.is_some()
             && self.mesa.stepgens.is_some();
         let switches = profile.zhulong_z_first.is_some() || self.estop.uses_gpio();
+        self.mesa.limit_inputs.validate(self.estop.active_gpio())?;
         require(
             !self.estop.uses_gpio() || ready || inactive,
             "启用 Mesa 外置急停前，请先配置控制卡型号、地址和通道数量",
@@ -145,7 +146,11 @@ impl Settings {
                 setp motion.homing-inhibit true\naddf hm2_7i92.0.read servo-thread\n");
         }
         self.estop.render(&mut text, &mut hal, ready)?;
-        profile.homing(&mut text, &mut hal, ready)?;
+        profile.homing(
+            &mut text,
+            &mut hal,
+            ready.then_some(&self.mesa.limit_inputs),
+        )?;
         if ready && switches {
             hal.push_str(
                 "addf motion-command-handler servo-thread\naddf motion-controller servo-thread\n",

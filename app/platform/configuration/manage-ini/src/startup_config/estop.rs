@@ -51,6 +51,14 @@ impl EStop {
         self.external_enabled && self.connection == Some(Connection::Mesa)
     }
 
+    pub(super) fn active_gpio(&self) -> Option<u8> {
+        if self.uses_gpio() {
+            self.mesa.as_ref().map(|input| input.gpio)
+        } else {
+            None
+        }
+    }
+
     pub(super) fn render(
         &self,
         text: &mut String,
