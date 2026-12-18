@@ -5,6 +5,8 @@ import { extname, join } from 'node:path'
 import type { ModelEntry, ModelLibraryBridge } from '../bridge.js'
 
 const sample = '01 Orbit 50'
+const demoFile = 'Orbit50-XYZBC.gcode'
+const demoDigest = 'cd43caebcc5551b5b0abc3a332f6fcd2e8059d98d84222a1d2c34e7c0bc82d7a'
 const formats = ['.stl', '.3mf', '.step', '.stp']
 const program = /\.(ngc|nc|gcode)$/i
 const photo = /\.(png|jpe?g|webp)$/i
@@ -27,14 +29,26 @@ export class ModelLibrary implements ModelLibraryBridge {
     await directory(this.root)
     if (!examples) return
     const destination = join(this.root, sample)
+    const original = ['Orbit50.stl', 'Orbit50.step', 'cover.png']
+    let existing = false
     try {
       await mkdir(destination, { mode: 0o700 })
     } catch (error) {
-      // Never merge an example into an operator's existing folder or program.
-      if ((error as NodeJS.ErrnoException).code === 'EEXIST') return
-      throw error
+      if ((error as NodeJS.ErrnoException).code !== 'EEXIST') throw error
+      existing = true
     }
-    for (const name of ['Orbit50.stl', 'Orbit50.step', 'cover.png']) {
+    if (existing) {
+      // Upgrade only the original three-file sample. Never merge with user programs.
+      await directory(destination)
+      const names = await readdir(destination)
+      if (names.length !== original.length || !original.every(name => names.includes(name))) return
+      const entry = await this.inspect(sample)
+      if (!entry || entry.cover !== 'cover.png') return
+      await this.verifyDemo(entry.revision)
+      const cover = await this.read(sample, entry.revision, entry.cover)
+      if (createHash('sha256').update(new Uint8Array(cover)).digest('hex') !== 'bbbc91af9a88772e593a9174753e259374cdfa41548f35e0f857d0164705e21c') return
+    }
+    for (const name of existing ? [demoFile] : [...original, demoFile]) {
       await copyFile(join(examples, sample, name), join(destination, name), constants.COPYFILE_EXCL)
     }
   }
@@ -66,6 +80,7 @@ export class ModelLibrary implements ModelLibraryBridge {
       : emptyProgram ? '加工程序为空'
       : Buffer.byteLength(join(folder, programs[0])) > 254 ? '加工程序路径过长' : ''
     return { name, orbit: name === sample, revision: revision.digest('hex'), modified, models,
+      orbitProgram: name === sample && !issue && programs[0] === demoFile ? demoFile : undefined,
       cover: photos.find(file => /^cover\./i.test(file)) ?? photos[0],
       program: issue || name === sample ? undefined : programs[0], issue }
   }
@@ -96,6 +111,10 @@ export class ModelLibrary implements ModelLibraryBridge {
   async read(name: string, revision: string, file: string) {
     const entry = await this.current(name, revision)
     if (!safe(file) || (!entry.models.includes(file) && entry.cover !== file)) throw new Error('预览文件无效')
+    return this.readVerified(name, revision, file)
+  }
+
+  private async readVerified(name: string, revision: string, file: string) {
     const path = join(this.root, name, file)
     const handle = await open(path, constants.O_RDONLY | constants.O_NOFOLLOW | constants.O_NONBLOCK)
     try {
@@ -103,7 +122,7 @@ export class ModelLibrary implements ModelLibraryBridge {
       const actual = await lstat(path)
       if (!info.isFile() || info.nlink !== 1 || actual.ino !== info.ino || actual.dev !== info.dev
         || await realpath(path) !== path) throw new Error(changed)
-      const limit = photo.test(file) ? 8 : 32
+      const limit = file === demoFile ? 1 : photo.test(file) ? 8 : 32
       if (!info.size || info.size > limit * 1024 * 1024) throw new Error(`文件为空或超过 ${limit} MB`)
       const data = new ArrayBuffer(info.size)
       const bytes = new Uint8Array(data)
@@ -118,7 +137,7 @@ export class ModelLibrary implements ModelLibraryBridge {
     } finally { await handle.close() }
   }
 
-  async verifyDemo(revision: string) {
+  async verifyDemo(revision: string, requireFixture = false) {
     const expected = {
       'Orbit50.step': '1efe1c847011caf38e1a41d295b669ebc6342ddec4fe6e83826a93aa2f39d7b7',
       'Orbit50.stl': '010c9f2ed307b61e35c66e02a40b8829052c7de93d6d4ec8de7ed332c6d853ab',
@@ -129,11 +148,18 @@ export class ModelLibrary implements ModelLibraryBridge {
       const bytes = await this.read(sample, revision, file)
       if (createHash('sha256').update(new Uint8Array(bytes)).digest('hex') !== digest) throw new Error(changed)
     }
+    if (requireFixture) {
+      if (!entry.orbitProgram) throw new Error('请检查 Orbit 50 分度演示程序')
+      const bytes = await this.readVerified(sample, revision, demoFile)
+      if (createHash('sha256').update(new Uint8Array(bytes)).digest('hex') !== demoDigest) {
+        throw new Error('Orbit 50 分度程序与受控演示路径不符')
+      }
+    }
   }
 
   async programPath(name: string, revision: string) {
     const entry = await this.current(name, revision)
-    if (entry.orbit) throw new Error('Orbit 50 仅允许独立空载演示')
+    if (entry.orbit) throw new Error('Orbit 50 仅允许通过专用演示入口启动')
     if (!entry.program) throw new Error(entry.issue)
     const path = join(this.root, name, entry.program)
     if (await realpath(path) !== path) throw new Error(changed)

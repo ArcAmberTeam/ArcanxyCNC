@@ -66,7 +66,7 @@
     "extraResources": [{
       "from": "../../../3dlist/01 Orbit 50",
       "to": "3dlist/01 Orbit 50",
-      "filter": ["Orbit50.step", "Orbit50.stl", "cover.png"]
+      "filter": ["Orbit50.step", "Orbit50.stl", "cover.png", "Orbit50-XYZBC.gcode"]
     }],
     "extraFiles": [{ "from": "../LICENSE", "to": "LICENSE" }],
     "linux": {

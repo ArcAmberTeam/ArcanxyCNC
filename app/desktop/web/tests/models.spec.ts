@@ -91,6 +91,7 @@ test('Orbit fixture needs separate onsite homing and path approvals with live po
       cncModels: {
         list: async () => ({ directory: '3dlist', entries: [{
           name: '01 Orbit 50', revision: 'rev', modified: 1720000000000, models: ['part.stl'], orbit: true,
+          orbitProgram: 'Orbit50-XYZBC.gcode',
         }] }),
         read: async () => new TextEncoder().encode('solid part\nfacet normal 0 0 1\nouter loop\nvertex 0 0 0\nvertex 2 0 0\nvertex 0 2 0\nendloop\nendfacet\nendsolid part\n').buffer,
       },
@@ -127,6 +128,7 @@ test('Orbit fixture needs separate onsite homing and path approvals with live po
   await update({ blockDelete: false })
   await button('演示加工').click()
   await expect(dialog).toContainText('Z 轴正向回零')
+  await expect(dialog).toContainText('Orbit50-XYZBC.gcode')
   await button('取消').click()
   await button('演示加工').click()
   await update({ estop: true })

@@ -1,0 +1,78 @@
+(Orbit 50 / plastic-x180-y125-z-15-v1 / exhibition only)
+(Dedicated local Orbit command only. No cutting, spindle or automatic homing.)
+(Start at verified machine zero XYZBC after the two onsite confirmations.)
+(The desktop checks this file against the built-in guarded sequence.)
+(Ordinary LinuxCNC task execution skips all moves. Preview in model order.)
+o501 if [#<_task> EQ 0]
+G21 G90 G94 G40 G49 G61.1
+(Position in machine coordinates, one axis at a time, XYZ in mm)
+G53 G1 X15 F300
+G53 G1 X30 F300
+G53 G1 X45 F300
+G53 G1 X60 F300
+G53 G1 X75 F300
+G53 G1 X90 F300
+G53 G1 X105 F300
+G53 G1 X120 F300
+G53 G1 X135 F300
+G53 G1 X150 F300
+G53 G1 X165 F300
+G53 G1 X180 F300
+G53 G1 Y15 F300
+G53 G1 Y30 F300
+G53 G1 Y45 F300
+G53 G1 Y60 F300
+G53 G1 Y75 F300
+G53 G1 Y90 F300
+G53 G1 Y105 F300
+G53 G1 Y120 F300
+G53 G1 Y125 F300
+G53 G1 Z-15 F150
+(Hold X180 Y125 Z-15. Rotary increments in degrees. Feed in degrees/min.)
+(Index to C-90 B30)
+G91 G1 C-15 F216
+G91 G1 C-15 F216
+G91 G1 C-15 F216
+G91 G1 C-15 F216
+G91 G1 C-15 F216
+G91 G1 C-15 F216
+G91 G1 B15 F180
+G91 G1 B15 F180
+(Index to C-180 B70)
+G91 G1 C-15 F216
+G91 G1 C-15 F216
+G91 G1 C-15 F216
+G91 G1 C-15 F216
+G91 G1 C-15 F216
+G91 G1 C-15 F216
+G91 G1 B15 F180
+G91 G1 B15 F180
+G91 G1 B10 F180
+(Index to C-270 B40)
+G91 G1 C-15 F216
+G91 G1 C-15 F216
+G91 G1 C-15 F216
+G91 G1 C-15 F216
+G91 G1 C-15 F216
+G91 G1 C-15 F216
+G91 G1 B-15 F180
+G91 G1 B-15 F180
+(Index to C-360 B65)
+G91 G1 C-15 F216
+G91 G1 C-15 F216
+G91 G1 C-15 F216
+G91 G1 C-15 F216
+G91 G1 C-15 F216
+G91 G1 C-15 F216
+G91 G1 B15 F180
+G91 G1 B10 F180
+(Index to C-360 B0)
+G91 G1 B-15 F180
+G91 G1 B-15 F180
+G91 G1 B-15 F180
+G91 G1 B-15 F180
+G91 G1 B-5 F180
+G90
+(Finish at X180 Y125 Z-15 B0 C-360. No return or repeat.)
+o501 endif
+M2

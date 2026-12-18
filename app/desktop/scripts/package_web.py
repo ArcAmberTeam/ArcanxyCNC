@@ -29,7 +29,7 @@ def package(web, stage, npm, local_version):
         shutil.copyfile(web.parents[2] / "versions/version.json", manifest)
     sample = Path("3dlist/01 Orbit 50")
     (stage / sample).mkdir(parents=True, exist_ok=True)
-    for name in ("Orbit50.step", "Orbit50.stl", "cover.png"):
+    for name in ("Orbit50.step", "Orbit50.stl", "cover.png", "Orbit50-XYZBC.gcode"):
         shutil.copyfile(web.parents[2] / sample / name, stage / sample / name)
     for arguments in (["ci", "--no-audit", "--no-fund"], ["run", "build"], ["run", "package"]):
         subprocess.run([npm, *arguments], cwd=staged_web, check=True)

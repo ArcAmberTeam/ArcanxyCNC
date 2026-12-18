@@ -1,5 +1,5 @@
 import assert from 'node:assert/strict'
-import { mkdir, mkdtemp, rm, symlink, writeFile } from 'node:fs/promises'
+import { mkdir, mkdtemp, readFile, rm, symlink, writeFile } from 'node:fs/promises'
 import { tmpdir } from 'node:os'
 import { join, resolve } from 'node:path'
 import { test } from 'node:test'
@@ -51,11 +51,40 @@ test('the installed sample stays isolated from program loading and is never over
   assert.equal(sample.orbit, true)
   assert.deepEqual(sample.models, ['Orbit50.stl', 'Orbit50.step'])
   assert.equal(sample.cover, 'cover.png')
-  await library.verifyDemo(sample.revision)
+  assert.equal(sample.program, undefined)
+  assert.equal(sample.orbitProgram, 'Orbit50-XYZBC.gcode')
+  await library.verifyDemo(sample.revision, true)
+  await assert.rejects(library.programPath(sample.name, sample.revision))
+  await assert.rejects(library.read(sample.name, sample.revision, 'Orbit50-XYZBC.gcode'))
   await writeFile(join(library.root, sample.name, 'example.nc'), 'M2')
   await writeFile(join(library.root, sample.name, 'Orbit50.stl'), 'replacement')
   await library.initialize(samples)
   const [changed] = (await library.list()).entries
   await assert.rejects(library.verifyDemo(changed.revision))
   await assert.rejects(library.programPath(sample.name, changed.revision))
+})
+
+test('only an unchanged legacy Orbit folder receives the index file and edits fail verification', async t => {
+  const base = await mkdtemp(join(tmpdir(), 'cnc-legacy-'))
+  t.after(() => rm(base, { force: true, recursive: true }))
+  const library = new ModelLibrary(join(base, '3dlist'))
+  const samples = resolve('../../../3dlist')
+  await library.initialize(samples)
+  const program = join(library.root, '01 Orbit 50', 'Orbit50-XYZBC.gcode')
+  await rm(program)
+  const [legacy] = (await library.list()).entries
+  await library.verifyDemo(legacy.revision)
+  await assert.rejects(library.verifyDemo(legacy.revision, true))
+  await library.initialize(samples)
+  const [restored] = (await library.list()).entries
+  await library.verifyDemo(restored.revision, true)
+  await writeFile(program, 'M2')
+  await library.initialize(samples)
+  assert.equal(await readFile(program, 'utf8'), 'M2')
+  const [edited] = (await library.list()).entries
+  await assert.rejects(library.verifyDemo(edited.revision, true), /不符/)
+  await rm(program)
+  await writeFile(join(library.root, legacy.name, 'other.nc'), 'M2')
+  await library.initialize(samples)
+  await assert.rejects(readFile(program), { code: 'ENOENT' })
 })

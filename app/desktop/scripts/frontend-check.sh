@@ -27,6 +27,7 @@ npm run package
 test -s "release/linux-unpacked/resources/3dlist/01 Orbit 50/Orbit50.step"
 test -s "release/linux-unpacked/resources/3dlist/01 Orbit 50/cover.png"
 test -s "release/linux-unpacked/resources/3dlist/01 Orbit 50/Orbit50.stl"
+cmp "../../../3dlist/01 Orbit 50/Orbit50-XYZBC.gcode" "release/linux-unpacked/resources/3dlist/01 Orbit 50/Orbit50-XYZBC.gcode"
 test -s release/linux-unpacked/resources/app.asar.unpacked/node_modules/node-pty/build/Release/pty.node
 # Production uses the namespace sandbox; never ship a setuid sandbox helper.
 rm -f release/linux-unpacked/chrome-sandbox

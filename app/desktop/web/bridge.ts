@@ -200,6 +200,7 @@ export interface ModelEntry {
   modified: number
   models: string[]
   orbit?: boolean
+  orbitProgram?: string
   cover?: string
   program?: string
   issue: string

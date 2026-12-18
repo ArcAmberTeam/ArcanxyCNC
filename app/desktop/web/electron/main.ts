@@ -130,7 +130,7 @@ app.whenReady().then(async () => {
 function registerMachineHandlers(models: ModelLibrary) {
   ipcMain.handle('control:demo', (event, revision, xyz, confirmed, fixture) => {
     authorize(event)
-    return controller.startDemo(() => models.verifyDemo(revision), xyz, confirmed, fixture)
+    return controller.startDemo(() => models.verifyDemo(revision, fixture !== undefined), xyz, confirmed, fixture)
   })
   ipcMain.handle('control:demo-stop', event => { authorize(event); return controller.stopDemo() })
   ipcMain.handle('control:model', (event, name, revision, confirmed: unknown) => {
@@ -177,7 +177,7 @@ function registerMachineHandlers(models: ModelLibrary) {
   ipcMain.handle('control:manual-home', (event, decision: unknown) => { authorize(event); return controller.finishManualHome(decision) })
   ipcMain.handle('control:home-all', (event, confirmed: unknown, revision) => {
     authorize(event)
-    return controller.homeAll(confirmed, revision === undefined ? undefined : () => models.verifyDemo(revision))
+    return controller.homeAll(confirmed, revision === undefined ? undefined : () => models.verifyDemo(revision, true))
   })
   ipcMain.handle('control:power', (event, enabled: unknown) => { authorize(event); return controller.setPower(enabled) })
   ipcMain.handle('control:block-delete', (event, enabled: unknown) => { authorize(event); return controller.setBlockDelete(enabled) })

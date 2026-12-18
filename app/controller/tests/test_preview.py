@@ -171,6 +171,17 @@ class RealRS274Tests(unittest.TestCase):
                 status_factory=status_stub,
             )
 
+    def test_orbit_index_program_in_real_preview_interpreter(self):
+        program = Path(__file__).resolve().parents[3] / "3dlist/01 Orbit 50/Orbit50-XYZBC.gcode"
+        result = self.parse(program.read_text(encoding="ascii"), axisMask=55)
+        self.assertNotIn("error", result)
+        self.assertFalse(result["truncated"])
+        # Rotary-only indexing does not add linear tool-tip segments.
+        ends = [tuple(round(v, 5) for v in move["end"]) for move in result["segments"]]
+        self.assertEqual(ends[11], (180, 0, 0))
+        self.assertEqual(ends[20], (180, 125, 0))
+        self.assertEqual(ends[-1], (180, 125, -15))
+
     def test_metric_arc_and_line_numbers(self):
         result = self.parse("G21 G90\nG0 X10 Y0\nG3 X0 Y10 I-10 J0 F100\nM2\n")
         self.assertNotIn("error", result)

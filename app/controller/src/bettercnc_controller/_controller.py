@@ -1494,6 +1494,10 @@ class Controller:
             )
             self._require(len(path.encode("utf-8")) <= 254, "程序路径过长")
             path = confined_path(path)
+            self._require(
+                not os.path.realpath(path).endswith("/3dlist/01 Orbit 50/Orbit50-XYZBC.gcode"),
+                "请从模型库的 Orbit 50 专用入口确认演示",
+            )
             if action == "file.save":
                 atomic_write(path, payload.get("text"))
             self._require(os.path.isfile(path), "程序文件不存在")

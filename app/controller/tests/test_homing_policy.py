@@ -2,6 +2,7 @@
 
 import os
 import unittest
+from pathlib import Path
 from unittest.mock import patch
 
 from test_controller import FakeClock, FakeLinuxCNC
@@ -830,6 +831,7 @@ class StagedHomingTests(unittest.TestCase):
         self.assertTrue(controller.dispatch("program.orbit-demo", payload))
         s = vendor.status
         axes = []
+        expected = ["o501 if [#<_task> EQ 0]", "G21 G90 G94 G40 G49 G61.1"]
         for _ in range(80):
             method, (kind, mode, axis, speed, distance) = vendor.calls[-1]
             self.assertEqual((method, kind, mode), ("jog", vendor.JOG_INCREMENT, 0))
@@ -847,6 +849,9 @@ class StagedHomingTests(unittest.TestCase):
             vendor.confirm()
             before = len(vendor.calls)
             s.position[axis] += distance if speed > 0 else -distance
+            kind = "G53" if axis < 3 else "G91"
+            target = s.position[axis] if axis < 3 else (distance if speed > 0 else -distance)
+            expected.append(f"{kind} G1 {'XYZABC'[axis]}{target:g} F{abs(speed) * 60:g}")
             controller.poll()
             self.assertEqual(len(vendor.calls), before)
             s.actual_position[axis] = s.position[axis]
@@ -856,6 +861,10 @@ class StagedHomingTests(unittest.TestCase):
         self.assertEqual(status["commandState"], "completed")
         self.assertEqual(axes[:4], [0, 1, 2, 5])
         self.assertEqual(s.position[:6], [180, 125, -15, 0, 0, -360])
+        expected.extend(["G90", "o501 endif", "M2"])
+        program = Path(__file__).resolve().parents[3] / "3dlist/01 Orbit 50/Orbit50-XYZBC.gcode"
+        lines = program.read_text(encoding="ascii").splitlines()
+        self.assertEqual([line for line in lines if not line.startswith("(")], expected)
         self.assertFalse(controller.dispatch("program.orbit-demo", payload))
 
     def test_fixture_requires_fresh_manual_zero_and_exact_local_consent(self):
@@ -865,6 +874,9 @@ class StagedHomingTests(unittest.TestCase):
         self.assertFalse(Controller(module=vendor).dispatch(action, payload))
         self.assertEqual(vendor.calls, [])
         other, controller, old = self.orbit_ready()
+        path = Path(__file__).resolve().parents[3] / "3dlist/01 Orbit 50/Orbit50-XYZBC.gcode"
+        self.assertFalse(controller.dispatch("file.open", {"path": str(path)}))
+        self.assertIn("专用入口", controller.snapshot["commandMessage"])
         self.assertFalse(controller.dispatch(action, {**old, "fixture": payload["fixture"]}))
         self.assertEqual(other.calls, [])
         for case in ("legacy", "position", "serial", "path", "disconnect"):

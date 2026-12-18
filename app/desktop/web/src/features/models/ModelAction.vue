@@ -41,6 +41,7 @@ const blocked = computed(() => {
   if (state.orbitDemoActive) return fixture.value ? '演示加工中' : '空载演示中'
   if (state.jogging || state.manualHomingAxes?.length) return '请先完成点动或手动回零'
   if (state.blockDelete) return '已开启程序段跳过，请在设置中关闭后再操作'
+  if (fixture.value && !entry.orbitProgram) return entry.issue || '请检查 Orbit 50 分度演示程序'
   if (fixture.value && !state.canEstop) return '急停控制不可用'
   if (home.value) return state.canHomeAll ? '' : state.homeReason || state.orbitDemoReason || '当前无法回零'
   if (fixture.value && !state.parkedBC) return '请检查 B/C 轴实际位置'
@@ -53,7 +54,7 @@ const allowed = computed(() => props.ready && !blocked.value && !sending.value)
 const guidance = computed(() => {
   if (home.value) return [props.state.orbitDemoReason, '先确认使能并回零'].filter(Boolean).join(' · ')
   if (fixture.value) return '请现场核对假刀和展示路径'
-  return demo.value ? '仅 B/C 轴空载转位' : props.entry.program
+  return demo.value ? '未启用假刀配置，仅支持 B/C 轴空载转位' : props.entry.program
 })
 function cancel() { confirm.value = false }
 function stillValid() {
@@ -121,7 +122,7 @@ async function submit() {
     <DialogContent :show-close-button="false" class="max-h-[92svh] overflow-y-auto rounded-2xl">
       <DialogTitle>{{ labels[action][1] }}</DialogTitle>
       <DialogDescription class="break-all">
-        {{ entry.name }}<template v-if="!demo"> / {{ entry.program }}</template>
+        {{ entry.name }}<template v-if="fixture"> / {{ entry.orbitProgram }}</template><template v-else-if="!demo"> / {{ entry.program }}</template>
       </DialogDescription>
       <template v-if="fixture">
         <p>请核实仅安装已确认的 3D 打印塑料假刀，无主轴电机、真刀、毛坯和夹具。人员已离开运动范围，总急停可用。</p>
