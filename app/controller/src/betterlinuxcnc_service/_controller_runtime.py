@@ -18,6 +18,7 @@ from ._startup_probe import StartupProbe
 from ._wire_snapshot import wire_snapshot
 
 JOG_LEASE_SECONDS = 0.6
+LEASED_ACTIONS = ("jog.start", "machine.jog-plus", "machine.jog-minus", "program.orbit-demo")
 
 
 # --------#
@@ -241,14 +242,14 @@ class ControllerRuntime:
                 raise ProtocolError("control_in_use", "CAM 正在点动，请先松开")
             self._clear_cam_jog()
             self._controller.stop_jog()
-        if action in ("jog.start", "machine.jog-plus", "machine.jog-minus") and self._expired():
+        if action in LEASED_ACTIONS and self._expired():
             self._controller.stop_jog()
             self._lease_deadline = None
             raise ProtocolError("jog_lease_expired", "jog lease expired before command send")
         accepted = self._controller.dispatch(action, payload)
         if accepted and action in ("jog.stop", "program.stop", "machine.estop", "machine.power"):
             self._lease_deadline = None
-        if not accepted and action in ("jog.start", "machine.jog-plus", "machine.jog-minus"):
+        if not accepted and action in LEASED_ACTIONS:
             self._controller.stop_jog()
             self._lease_deadline = None
         if self._expired():
@@ -454,7 +455,7 @@ class ControllerRuntime:
                 raise ProtocolError(
                     "invalid_params", "action must be a string and payload an object"
                 )
-            if action in ("jog.start", "machine.jog-plus", "machine.jog-minus"):
+            if action in LEASED_ACTIONS:
                 if self._cam_jog_owner is not None:
                     raise ProtocolError("control_in_use", "CAM 正在点动，请先松开")
                 self._lease_deadline = time.monotonic() + JOG_LEASE_SECONDS

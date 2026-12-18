@@ -203,6 +203,20 @@ class ProvisionTests(unittest.TestCase):
             any(command[0].endswith("systemctl") for command in result["commands"])
         )
 
+    def test_model_library_entry_preserves_programs_and_rejects_redirection(self):
+        self.assertEqual(self.provision(repeats=2)["statuses"], [0, 0])
+        entry = self.root / "usr/lib/betterlinuxcnc/3dlist"
+        self.assertEqual(
+            str(entry.readlink()), "/var/lib/betterlinuxcnc/programs/3dlist"
+        )
+        self.assertFalse(
+            (self.root / "var/lib/betterlinuxcnc/programs/3dlist").exists()
+        )
+        entry.unlink()
+        entry.symlink_to("other")
+        self.assertEqual(self.provision()["statuses"], [1])
+        self.assertEqual(str(entry.readlink()), "other")
+
     def test_configuration_lease_is_root_owned_and_symlink_is_rejected(self):
         result = self.provision(repeats=2)
         self.assertEqual(result["statuses"], [0, 0])

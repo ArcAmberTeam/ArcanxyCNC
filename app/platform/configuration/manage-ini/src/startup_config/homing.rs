@@ -14,6 +14,20 @@ pub(super) struct ZFirst {
     z_target_mm_s: Option<f64>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     latch_target_mm_s: Option<f64>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    xy_latch_target_mm_s: Option<f64>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    z_latch_target_mm_s: Option<f64>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    xy_retreat_mm: Option<f64>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    z_retreat_mm: Option<f64>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    xy_retreat_mm_s: Option<f64>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    z_retreat_mm_s: Option<f64>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    orbit_50_fixture: Option<String>,
     xy_search_mm_s: f64,
     z_search_mm_s: f64,
 }
@@ -94,6 +108,10 @@ fn home_values(text: &mut String, joint: &str, sequence: &str, offset: &str) -> 
     Ok(())
 }
 
+pub(super) fn wrapped_c(text: &str, axis: char) -> bool {
+    axis == 'C' && ini::get(text, "AXIS_C", "WRAPPED_ROTARY") == Some("1")
+}
+
 //--------//
 // BEGIN: HomingPlan
 impl Profile {
@@ -122,6 +140,22 @@ impl Profile {
             }
             if self.zhulong_z_first.is_some() {
                 let section = format!("AXIS_{axis}");
+                if wrapped_c(text, axis) {
+                    require(
+                        [
+                            "ESTIMATED_TRAVEL",
+                            "MEASURED_TRAVEL_DEG",
+                            "MIN_LIMIT",
+                            "MAX_LIMIT",
+                        ]
+                        .iter()
+                        .all(|key| ini::get(text, &section, key).is_none())
+                            && ini::get(text, &joint, "MIN_LIMIT").is_none()
+                            && ini::get(text, &joint, "MAX_LIMIT").is_none(),
+                        "连续旋转的 C 轴请移除行程、min/max 和 angleMin/angleMax",
+                    )?;
+                    continue;
+                }
                 require(
                     number(text, &section, "MEASURED_TRAVEL_DEG")? == 180.0,
                     "旋转轴总行程应为 180°",
@@ -147,13 +181,24 @@ impl Profile {
 
 impl ZFirst {
     fn render(&self, text: &mut String) -> io::Result<()> {
+        require(
+            self.latch_target_mm_s.is_none()
+                || (self.xy_latch_target_mm_s.is_none() && self.z_latch_target_mm_s.is_none()),
+            "请勿混用通用和分轴二次触发目标",
+        )?;
         for (key, proposed) in [
             ("XY_SEARCH_TARGET_MM_S", self.xy_target_mm_s),
             ("Z_SEARCH_TARGET_MM_S", self.z_target_mm_s),
             ("LATCH_TARGET_MM_S", self.latch_target_mm_s),
+            ("XY_LATCH_TARGET_MM_S", self.xy_latch_target_mm_s),
+            ("Z_LATCH_TARGET_MM_S", self.z_latch_target_mm_s),
+            ("XY_RETREAT_MM", self.xy_retreat_mm),
+            ("Z_RETREAT_MM", self.z_retreat_mm),
+            ("XY_RETREAT_MM_S", self.xy_retreat_mm_s),
+            ("Z_RETREAT_MM_S", self.z_retreat_mm_s),
         ] {
             if let Some(speed) = proposed {
-                require(speed.is_finite() && speed > 0.0, "寻零目标速度必须大于零")?;
+                require(speed.is_finite() && speed > 0.0, "回零或退让目标必须大于零")?;
                 *text = ini::set(text, SECTION, key, &speed.to_string())?;
             }
         }
@@ -169,13 +214,27 @@ impl ZFirst {
         text.push_str(
             "\n[EMCMOT]\nEMCMOT = motmod\nHOMEMOD = zhulong_homing\nSERVO_PERIOD = 1000000\n",
         );
-        require(
-            self.xy_search_mm_s > self.z_search_mm_s
-                && self.xy_search_mm_s <= 15.0
-                && self.z_search_mm_s > 0.5
-                && self.z_search_mm_s <= 5.0,
-            "寻零速度应满足 0.5 < Z ≤ 5 且 Z < XY ≤ 15 mm/s",
-        )?;
+        // Only this reviewed fixture has a matched 10 mm/s first search.
+        // The normal profile, latch, final approach and stopping budget stay unchanged.
+        if let Some(fixture) = &self.orbit_50_fixture {
+            require(
+                fixture == "plastic-x180-y125-z-15-v1"
+                    && ini::get(text, SECTION, "MANUAL_HOMING") == Some("BC")
+                    && wrapped_c(text, 'C')
+                    && self.xy_search_mm_s == 10.0
+                    && self.z_search_mm_s == 10.0,
+                "Orbit 50 需要已核实的假刀方案、手动 BC、连续 C 轴和 XYZ 首次寻零 10 mm/s",
+            )?;
+            *text = ini::set(text, SECTION, "ORBIT_50_FIXTURE", fixture)?;
+        } else {
+            require(
+                self.xy_search_mm_s > self.z_search_mm_s
+                    && self.xy_search_mm_s <= 15.0
+                    && self.z_search_mm_s > 0.5
+                    && self.z_search_mm_s <= 5.0,
+                "寻零速度应满足 0.5 < Z ≤ 5 且 Z < XY ≤ 15 mm/s",
+            )?;
+        }
         for (index, axis) in "XYZ".chars().enumerate() {
             let z = axis == 'Z';
             let joint = format!("JOINT_{index}");
@@ -202,6 +261,18 @@ impl ZFirst {
                 },
                 "XYZ 软限位需在两端开关以内各保留 5 mm",
             )?;
+            if self.orbit_50_fixture.is_some() {
+                let (span, low, high, max_speed) = [
+                    (210.0, 0.0, 200.0, 15.0),
+                    (250.0, 0.0, 240.0, 15.0),
+                    (50.0, -40.0, 0.0, 10.0),
+                ][index];
+                require(
+                    (travel, min, max, acceleration) == (span, low, high, 500.0)
+                        && number(text, &joint, "MAX_VELOCITY")? == max_speed,
+                    "Orbit 50 行程、软限位、速度上限或加速度与验收方案不符",
+                )?;
+            }
             home_values(
                 text,
                 &joint,

@@ -143,9 +143,14 @@ fn z_first_plan_is_inhibited_and_keeps_both_limits_per_joint() {
     }
     let get = |section: &str, key: &str| crate::ini::get(&result.ini, section, key).unwrap();
     assert_eq!(get("BETTERCNC_HOMING", "MANUAL_HOMING"), "BC");
-    assert_eq!(get("BETTERCNC_HOMING", "XY_SEARCH_TARGET_MM_S"), "20");
-    assert_eq!(get("BETTERCNC_HOMING", "Z_SEARCH_TARGET_MM_S"), "5");
-    assert_eq!(get("BETTERCNC_HOMING", "LATCH_TARGET_MM_S"), "3");
+    assert_eq!(get("BETTERCNC_HOMING", "XY_SEARCH_TARGET_MM_S"), "35");
+    assert_eq!(get("BETTERCNC_HOMING", "Z_SEARCH_TARGET_MM_S"), "10");
+    assert_eq!(get("BETTERCNC_HOMING", "XY_LATCH_TARGET_MM_S"), "10");
+    assert_eq!(get("BETTERCNC_HOMING", "Z_LATCH_TARGET_MM_S"), "3");
+    assert_eq!(get("BETTERCNC_HOMING", "XY_RETREAT_MM"), "20");
+    assert_eq!(get("BETTERCNC_HOMING", "Z_RETREAT_MM"), "10");
+    assert_eq!(get("BETTERCNC_HOMING", "XY_RETREAT_MM_S"), "10");
+    assert_eq!(get("BETTERCNC_HOMING", "Z_RETREAT_MM_S"), "5");
     assert_eq!(get("BETTERCNC_HOMING", "HOMING_SPEEDS_VERIFIED"), "NO");
     for (i, seq, offset, search, latch, min, max) in [
         (0, "2", "-5", "-2", "-0.5", "0", "200"),
@@ -170,7 +175,7 @@ fn z_first_plan_is_inhibited_and_keeps_both_limits_per_joint() {
     assert!(result.hal.contains("num_encoders=0"));
     assert!(result.hal.contains("motion.homing-inhibit true"));
     assert!(!result.hal.contains(".enable"));
-    for (channel, pin) in [20, 23, 21, 24, 22, 31].iter().enumerate() {
+    for (channel, pin) in [20, 23, 21, 24, 31, 22].iter().enumerate() {
         assert!(result
             .hal
             .contains(&format!("gpio.{pin:03}.in => debounce.0.{channel}.in")));
@@ -181,6 +186,158 @@ fn z_first_plan_is_inhibited_and_keeps_both_limits_per_joint() {
             .hal
             .contains(&format!("joint.{j}.{side}-lim-sw-in joint.{j}.home-sw-in")));
     }
+}
+
+fn wrap_c(settings: &mut Settings) {
+    settings
+        .change(
+            5,
+            changes(&[
+                ("C.wrappedRotary", "1"),
+                ("C.measuredTravel", ""),
+                ("C.min", ""),
+                ("C.max", ""),
+                ("C.angleMin", ""),
+                ("C.angleMax", ""),
+            ]),
+        )
+        .unwrap();
+}
+
+#[test]
+fn wrapping_is_opt_in_and_only_changes_five_axis_c_travel() {
+    use crate::ini::get;
+    let mut settings = defaults();
+    let finite = settings.render(5).unwrap();
+    let four = settings.render(4).unwrap();
+    settings
+        .change(5, changes(&[("C.wrappedRotary", "")]))
+        .unwrap();
+    assert_eq!(settings.render(5).unwrap().ini, finite.ini);
+    wrap_c(&mut settings);
+    let result = settings.render(5).unwrap();
+    assert_eq!(settings.render(4).unwrap().ini, four.ini);
+    assert_eq!(result.hal, finite.hal);
+    assert_eq!(result.values["C.wrappedRotary"], "1");
+    assert_eq!(result.values["C.homing"], "manual");
+    assert_eq!(get(&result.ini, "AXIS_C", "WRAPPED_ROTARY"), Some("1"));
+    assert_eq!(get(&result.ini, "AXIS_C", "TYPE"), Some("ANGULAR"));
+    assert_eq!(get(&result.ini, "JOINT_4", "HOME_SEQUENCE"), Some("101"));
+    for key in ["HOME", "HOME_OFFSET", "HOME_SEARCH_VEL", "HOME_LATCH_VEL"] {
+        assert_eq!(get(&result.ini, "JOINT_4", key), Some("0"));
+    }
+    for section in ["AXIS_C", "JOINT_4"] {
+        for key in ["MIN_LIMIT", "MAX_LIMIT", "MEASURED_TRAVEL_DEG"] {
+            assert_eq!(get(&result.ini, section, key), None);
+        }
+    }
+    for section in ["AXIS_B", "JOINT_3"] {
+        assert_eq!(get(&result.ini, section, "MIN_LIMIT"), Some("-90"));
+        assert_eq!(get(&result.ini, section, "MAX_LIMIT"), Some("90"));
+    }
+}
+
+#[test]
+fn wrapping_rejects_conflicting_travel_or_invalid_placement() {
+    for (count, field, value) in [
+        (5, "C.wrappedRotary", "1"),
+        (5, "C.wrappedRotary", "true"),
+        (4, "C.wrappedRotary", "1"),
+        (5, "B.wrappedRotary", "1"),
+        (5, "X.wrappedRotary", "1"),
+    ] {
+        let mut settings = defaults();
+        settings.change(count, changes(&[(field, value)])).unwrap();
+        assert!(settings.render(count).is_err());
+    }
+    for field in [
+        "measuredTravel",
+        "estimatedTravel",
+        "min",
+        "max",
+        "angleMin",
+        "angleMax",
+    ] {
+        let mut settings = defaults();
+        wrap_c(&mut settings);
+        settings
+            .change(5, changes(&[(&format!("C.{field}"), "90")]))
+            .unwrap();
+        assert!(settings.render(5).is_err());
+    }
+}
+
+#[test]
+fn orbit_fixture_requires_reviewed_envelope_and_retains_inhibit_until_ready() {
+    let mut s = with_mesa();
+    wrap_c(&mut s);
+    let mut plan = json!({"xy_search_mm_s":10,"z_search_mm_s":10});
+    let set_plan = |s: &mut Settings, plan: &Value| {
+        s.launcher.profiles.get_mut(&5).unwrap().zhulong_z_first =
+            Some(serde_json::from_value(plan.clone()).unwrap());
+    };
+    set_plan(&mut s, &plan);
+    assert!(s.render(5).is_err());
+    plan["orbit_50_fixture"] = json!("plastic-x180-y125-z-15-v1");
+    set_plan(&mut s, &plan);
+    assert!(s.render(5).is_err());
+    s.change(
+        5,
+        changes(&[
+            ("X.maxFeed", "900"),
+            ("Y.maxFeed", "900"),
+            ("Z.maxFeed", "600"),
+            ("X.acceleration", "500"),
+            ("Y.acceleration", "500"),
+            ("Z.acceleration", "500"),
+            ("B.maxFeed", "300"),
+            ("C.maxFeed", "300"),
+            ("X.scale", "320"),
+            ("Y.scale", "320"),
+            ("Z.scale", "320"),
+            ("B.scale", "100"),
+            ("C.scale", "100"),
+        ]),
+    )
+    .unwrap();
+    let setup = s.render(5).unwrap();
+    assert!(setup.hal.contains("motion.homing-inhibit true"));
+    assert!(!setup.hal.contains("orbit-50-fixture"));
+    s.launcher.selected_axis_count = 5;
+    s.launcher.mode = "ready".into();
+    assert!(s.render(5).is_err());
+    let v = &mut s.launcher.verification;
+    v.safety_chain = true;
+    v.switch_inputs = true;
+    v.drive_wiring_and_scale = true;
+    v.motor_mapping = true;
+    v.motor_directions = true;
+    v.homing_speeds = true;
+    let output = s.render(5).unwrap();
+    assert!(output.hal.contains("setp joint.2.orbit-50-fixture true\n"));
+    for (section, key, value) in [
+        (
+            "BETTERCNC_HOMING",
+            "ORBIT_50_FIXTURE",
+            "plastic-x180-y125-z-15-v1",
+        ),
+        ("JOINT_0", "HOME_SEARCH_VEL", "-10"),
+        ("JOINT_1", "HOME_SEARCH_VEL", "-10"),
+        ("JOINT_2", "HOME_SEARCH_VEL", "10"),
+        ("JOINT_2", "HOME_LATCH_VEL", "0.5"),
+        ("JOINT_2", "MAX_VELOCITY", "10"),
+        ("AXIS_Z", "MAX_VELOCITY", "10"),
+        ("BETTERCNC_JOG", "Z_MM_S", "5"),
+    ] {
+        assert_eq!(crate::ini::get(&output.ini, section, key), Some(value));
+    }
+    plan["z_search_mm_s"] = json!(11);
+    set_plan(&mut s, &plan);
+    assert!(s.render(5).is_err());
+    plan["z_search_mm_s"] = json!(10);
+    plan["orbit_50_fixture"] = json!("unknown");
+    set_plan(&mut s, &plan);
+    assert!(s.render(5).is_err());
 }
 
 #[test]
@@ -207,6 +364,8 @@ fn requested_speed_is_optional_and_never_controls_motion() {
     for invalid in [
         json!({"xy_target_mm_s":0, "xy_search_mm_s":2, "z_search_mm_s":1}),
         json!({"z_target_mm_s":-1, "xy_search_mm_s":2, "z_search_mm_s":1}),
+        json!({"xy_retreat_mm":-1, "xy_search_mm_s":2, "z_search_mm_s":1}),
+        json!({"xy_latch_target_mm_s":0, "xy_search_mm_s":2, "z_search_mm_s":1}),
         json!({"latch_target_mm_s":0, "xy_search_mm_s":2, "z_search_mm_s":1}),
         json!({"xy_target_mm_s":20, "xy_search_mm_s":20, "z_search_mm_s":1}),
     ] {
@@ -349,14 +508,45 @@ fn external_fault_requires_a_separate_reset_and_has_one_enable_writer() {
 }
 
 #[test]
-fn limit_map_defaults_match_legacy_and_edits_keep_the_home_side() {
+fn new_z_wiring_keeps_positive_homing_and_preserves_legacy_maps() {
     let mut s = with_mesa();
     let original = s.render(5).unwrap();
     let mut doc = serde_json::to_value(&s.mesa).unwrap();
+    assert!(original
+        .hal
+        .contains("z-neg-raw hm2_7i92.0.gpio.031.in => debounce.0.4.in"));
+    assert!(original
+        .hal
+        .contains("z-pos-raw hm2_7i92.0.gpio.022.in => debounce.0.5.in"));
+    assert!(original
+        .hal
+        .contains("z-pos-limit debounce.0.5.out => joint.2.pos-lim-sw-in joint.2.home-sw-in"));
+    assert!(original.ini.contains("SWITCH_INPUTS_VERIFIED = NO"));
+
+    // An upgrade must not reinterpret a previously commissioned machine's wiring.
+    doc["limit_inputs"]["z_neg"] = json!(22);
+    doc["limit_inputs"]["z_pos"] = json!(31);
+    s.mesa = serde_json::from_value(doc.clone()).unwrap();
+    let prior = s.render(5).unwrap();
+    assert!(prior
+        .hal
+        .contains("z-neg-raw hm2_7i92.0.gpio.022.in => debounce.0.4.in"));
+    assert!(prior
+        .hal
+        .contains("z-pos-raw hm2_7i92.0.gpio.031.in => debounce.0.5.in"));
+    assert_eq!(original.ini, prior.ini);
     let mut legacy = doc.clone();
     legacy.as_object_mut().unwrap().remove("limit_inputs");
     s.mesa = serde_json::from_value(legacy.clone()).unwrap();
-    assert_eq!(original.hal, s.render(5).unwrap().hal);
+    assert_eq!(prior.hal, s.render(5).unwrap().hal);
+}
+
+#[test]
+fn limit_map_edits_keep_the_home_side_and_reject_conflicts() {
+    let mut s = with_mesa();
+    let mut doc = serde_json::to_value(&s.mesa).unwrap();
+    let mut legacy = doc.clone();
+    legacy.as_object_mut().unwrap().remove("limit_inputs");
     doc["limit_inputs"]["z_pos"] = json!(33);
     s.mesa = serde_json::from_value(doc.clone()).unwrap();
     let edited = s.render(5).unwrap();
@@ -366,7 +556,7 @@ fn limit_map_defaults_match_legacy_and_edits_keep_the_home_side() {
     assert!(edited
         .hal
         .contains("joint.2.pos-lim-sw-in joint.2.home-sw-in"));
-    assert!(!edited.hal.contains("gpio.031"));
+    assert!(!edited.hal.contains("gpio.022"));
     assert!(edited.ini.contains("SWITCH_INPUTS_VERIFIED = NO"));
     assert!(s
         .document(
@@ -379,7 +569,7 @@ fn limit_map_defaults_match_legacy_and_edits_keep_the_home_side() {
         )
         .is_err());
     assert!(s.render(5).unwrap().hal.contains("gpio.033"));
-    for value in [19, 20, 22, 34] {
+    for value in [19, 20, 31, 34] {
         doc["limit_inputs"]["z_pos"] = json!(value);
         let mut invalid = defaults();
         invalid.mesa = serde_json::from_value(doc.clone()).unwrap();
@@ -461,6 +651,31 @@ fn live_profile_is_gated_and_wires_each_step_generator_once() {
         );
     }
     assert!(!settings.render(3).unwrap().hal.contains(".position-cmd"));
+    assert_eq!(
+        crate::ini::get(&output.ini, "BETTERCNC_JOG", "XY_MM_S"),
+        Some("15")
+    );
+    assert_eq!(
+        crate::ini::get(&output.ini, "BETTERCNC_JOG", "Z_MM_S"),
+        Some("5")
+    );
+    for axis in ["B", "C"] {
+        settings
+            .change(5, changes(&[(&format!("{axis}.maxFeed"), "300")]))
+            .unwrap();
+    }
+    let output = settings.render(5).unwrap();
+    for (axis, joint) in [("B", "JOINT_3"), ("C", "JOINT_4")] {
+        assert_eq!(
+            crate::ini::get(&output.ini, "BETTERCNC_JOG", &format!("{axis}_DEG_S")),
+            Some("5")
+        );
+        assert_eq!(
+            crate::ini::get(&output.ini, joint, "MAX_VELOCITY"),
+            Some("0.5")
+        );
+    }
+    let jog_ini = output.ini;
     settings.launcher.mode = "ready".into();
     assert!(settings.render(5).is_err());
     let v = &mut settings.launcher.verification;
@@ -469,6 +684,18 @@ fn live_profile_is_gated_and_wires_each_step_generator_once() {
     v.homing_speeds = true;
     let output = settings.render(5).unwrap();
     assert!(output.hal.contains("motion.homing-inhibit false"));
+    for joint in ["JOINT_3", "JOINT_4"] {
+        assert_eq!(
+            crate::ini::get(&output.ini, joint, "MAX_VELOCITY"),
+            Some("5")
+        );
+    }
+    for (mode, ini) in [("jog", &jog_ini), ("ready", &output.ini)] {
+        for i in 0..5 {
+            let value = crate::ini::get(ini, &format!("JOINT_{i}"), "VOLATILE_HOME").unwrap();
+            assert_eq!(value.parse::<i32>(), Ok(1), "{mode} joint {i}");
+        }
+    }
     assert_eq!(
         crate::ini::get(&output.ini, "JOINT_2", "MAX_VELOCITY"),
         Some("2")
@@ -477,6 +704,14 @@ fn live_profile_is_gated_and_wires_each_step_generator_once() {
         crate::ini::get(&output.ini, "BETTERCNC_HOMING", "MOTOR_DIRECTIONS_VERIFIED"),
         Some("YES")
     );
+    wrap_c(&mut settings);
+    let wrapped = settings.render(5).unwrap();
+    assert_eq!(wrapped.hal, output.hal);
+    assert_eq!(
+        crate::ini::get(&wrapped.ini, "JOINT_4", "MAX_VELOCITY"),
+        Some("5")
+    );
+    assert_eq!(crate::ini::get(&wrapped.ini, "JOINT_4", "MAX_LIMIT"), None);
     settings.change(5, changes(&[("X.maxFeed", "60")])).unwrap();
     assert!(settings.render(5).is_err());
 }

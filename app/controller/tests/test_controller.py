@@ -679,6 +679,22 @@ class ControllerTests(unittest.TestCase):
             self.assertFalse(self.controller.snapshot[key])
             self.assertTrue(self.confirm()[key])
 
+    def test_block_delete_requires_idle_and_confirms_explicit_values(self):
+        action = "program.block-delete"
+        for field, value in (("paused", True), ("queue", 1), ("current_vel", 1.0)):
+            previous = getattr(self.vendor.status, field)
+            setattr(self.vendor.status, field, value)
+            self.assertFalse(self.controller.poll()["capabilities"][action])
+            self.assertFalse(self.controller.dispatch(action, {"enabled": True}))
+            setattr(self.vendor.status, field, previous)
+        self.assertEqual(self.vendor.calls, [])
+        for enabled in (True, False):
+            self.assertTrue(self.controller.poll()["capabilities"][action])
+            self.assertTrue(self.controller.dispatch(action, {"enabled": enabled}))
+            self.assertEqual(self.vendor.calls[-1], ("set_block_delete", (int(enabled),)))
+            self.assertFalse(self.controller.snapshot["capabilities"][action])
+            self.assertEqual(self.confirm()["blockDelete"], enabled)
+
     def test_override_limits_requires_actual_hard_limit(self):
         self.assertFalse(self.controller.dispatch("machine.override-limits"))
         self.vendor.status.joint[0]["min_hard_limit"] = True

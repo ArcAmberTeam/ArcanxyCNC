@@ -69,11 +69,51 @@ test('first activation sets a password, later sudo changes use the existing pass
   await expect(operator).not.toBeChecked()
 })
 
+test('block delete shows controller feedback and locks the switch while pending or offline', async ({ page }) => {
+  await page.addInitScript(() => {
+    const requests: boolean[] = []
+    let notify: (state: unknown) => void
+    let finish: () => void
+    const report = (blockDelete: boolean | null, canSetBlockDelete: boolean) =>
+      notify({ connected: blockDelete !== null, blockDelete, canSetBlockDelete })
+    Object.assign(window, {
+      requests, report, finish: () => finish(),
+      cncControl: {
+        getState: async () => ({ connected: true, blockDelete: true, canSetBlockDelete: true }),
+        onState(callback: typeof notify) { notify = callback; return () => {} },
+        heartbeat() {}, stopJog() {},
+        setBlockDelete(enabled: boolean) {
+          requests.push(enabled)
+          return new Promise<void>(resolve => { finish = () => { report(enabled, true); resolve() } })
+        },
+      },
+    })
+  })
+  await page.goto('/')
+  await page.getByRole('button', { name: '设置', exact: true }).click()
+  const toggle = page.getByRole('switch', { name: '程序段跳过' })
+  await expect(toggle).toBeChecked()
+  await toggle.click()
+  await expect(toggle).toBeDisabled()
+  await expect(toggle).toBeChecked()
+  await expect(page.getByText('等待机床确认…')).toBeVisible()
+  await page.evaluate(() => (window as unknown as { finish(): void }).finish())
+  await expect(toggle).not.toBeChecked()
+  await toggle.click()
+  await page.evaluate(() => (window as unknown as { finish(): void }).finish())
+  await expect(toggle).toBeChecked()
+  await page.evaluate(() => (window as unknown as { report(value: null, available: boolean): void }).report(null, false))
+  await expect(toggle).toBeDisabled()
+  await expect(page.getByRole('region', { name: '加工设置' })).toContainText('状态未知')
+  expect(await page.evaluate(() => (window as unknown as { requests: boolean[] }).requests)).toEqual([false, true])
+})
+
 test('settings displays the configured application version below ArcnOS', async ({ page }) => {
   await page.goto('/')
   await page.getByRole('button', { name: '设置', exact: true }).click()
   const title = page.getByRole('heading', { name: 'ArcnOS', exact: true })
   const version = page.getByLabel('系统版本', { exact: true })
+  await expect(page.getByRole('switch', { name: '程序段跳过' })).toBeDisabled()
   await expect(title).toBeVisible()
   await expect(version).toHaveText(applicationVersion.version)
   const titleBox = await title.boundingBox()

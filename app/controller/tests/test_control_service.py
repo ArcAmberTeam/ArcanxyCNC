@@ -345,6 +345,20 @@ class ControlServiceTests(unittest.IsolatedAsyncioTestCase):
         await self.rpc(connection, "session.status", {"jog_lease": True})
         self.assertEqual(sum(call[0] == "dispatch" for call in controller.calls), count)
 
+    async def test_orbit_requires_owning_session_and_foreground_lease(self):
+        connection = await self.attached()
+        payload = {"clearanceConfirmed": True, "parkedXYZ": [1, 2, -3]}
+        params = {"action": "program.orbit-demo", "payload": payload}
+        await self.rpc(connection, "command.execute", params)
+        calls = self.controllers[0].calls
+        self.assertIn(("dispatch", "program.orbit-demo", payload), calls)
+        for _ in range(6):
+            await asyncio.sleep(0.15)
+            await self.rpc(connection, "session.status", {"jog_lease": False})
+        self.assertIn(("stop_jog",), calls)
+        await self.rpc(connection, "session.status", {"jog_lease": True})
+        self.assertEqual(sum(call[0] == "dispatch" for call in calls), 1)
+
     async def test_explicit_lease_renewal_keeps_jog_alive_until_it_stops(self):
         connection = await self.attached()
         await self.rpc(

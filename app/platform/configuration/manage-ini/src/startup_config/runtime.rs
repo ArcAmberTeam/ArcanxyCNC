@@ -81,6 +81,15 @@ impl Settings {
         ] {
             *text = ini::set(text, "BETTERCNC_HOMING", key, value)?;
         }
+        if let Some(jog) = &self.launcher.profiles[&5].jog_mm_s {
+            for (key, speed, maximum) in [("XY_MM_S", jog.xy, 15.0), ("Z_MM_S", jog.z, 5.0)] {
+                require(
+                    speed.is_finite() && speed > 0.0 && speed <= maximum,
+                    "点动目标必须大于零，XY 上限 15，Z 上限 5 mm/s",
+                )?;
+                *text = ini::set(text, "BETTERCNC_JOG", key, &speed.to_string())?;
+            }
+        }
         let mut linear = 0.0_f64;
         let mut angular = 0.0_f64;
         for (index, axis) in "XYZBC".chars().enumerate() {
@@ -95,13 +104,23 @@ impl Settings {
                     && scale > 0.0
                     && speed * scale <= 75000.0
                     && value("MAX_ACCELERATION")? > 0.0
-                    && value("MAX_LIMIT")? - value("MIN_LIMIT")? > 5.0,
+                    && (super::homing::wrapped_c(text, axis)
+                        || value("MAX_LIMIT")? - value("MIN_LIMIT")? > 5.0),
                 "请核对电机通道、当量、软限位及步进脉冲频率",
             )?;
             if !jog && index < 3 {
                 require(
                     speed >= value("HOME_SEARCH_VEL")?.abs().max(2.0),
                     "寻零、退让速度超出轴上限",
+                )?;
+            }
+            // Preserve the angular target before the commissioning cap replaces MAX_VELOCITY.
+            if index >= 3 && speed > 0.5 && self.launcher.profiles[&5].jog_mm_s.is_some() {
+                *text = ini::set(
+                    text,
+                    "BETTERCNC_JOG",
+                    &format!("{axis}_DEG_S"),
+                    &speed.min(5.0).to_string(),
                 )?;
             }
             let effective = if jog { speed.min(0.5) } else { speed };
@@ -115,7 +134,8 @@ impl Settings {
             }
             *text = ini::set(text, &joint, "MIN_FERROR", "0.05")?;
             *text = ini::set(text, &joint, "FERROR", "0.25")?;
-            *text = ini::set(text, &joint, "VOLATILE_HOME", "YES")?;
+            // LinuxCNC 2.9 reads VOLATILE_HOME as an integer, unlike HOME_USE_INDEX.
+            *text = ini::set(text, &joint, "VOLATILE_HOME", "1")?;
         }
         for section in ["TRAJ", "DISPLAY"] {
             for (unit, speed) in [("LINEAR", linear), ("ANGULAR", angular)] {

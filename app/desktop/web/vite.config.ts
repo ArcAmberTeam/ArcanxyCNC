@@ -10,6 +10,7 @@ if (applicationVersion.schema_version !== 1 || !/^\d+\.\d+\.\d+\.\d+-(dev|releas
 
 export default defineConfig({
   base: './',
+  worker: { format: 'es' },
   define: {
     __ARCNOS_VERSION__: JSON.stringify(applicationVersion.version),
   },
@@ -20,7 +21,7 @@ export default defineConfig({
       tag: 'meta',
       attrs: {
         'http-equiv': 'Content-Security-Policy',
-        content: "default-src 'self'; script-src 'self'; style-src 'self' 'unsafe-inline'; img-src 'self' data:; connect-src 'none'; object-src 'none'; frame-src 'none'; base-uri 'none'; form-action 'none'",
+        content: "default-src 'self'; script-src 'self' 'wasm-unsafe-eval'; style-src 'self' 'unsafe-inline'; img-src 'self' data:; connect-src 'none'; object-src 'none'; frame-src 'none'; base-uri 'none'; form-action 'none'",
       },
       injectTo: 'head',
     }],

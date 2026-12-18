@@ -68,20 +68,31 @@ pub(crate) fn fields(name: &str, installed: bool) -> Vec<Hint> {
                     r#"["B", "C"]"#,
                 ),
                 hint(
+                    "jog_mm_s",
+                    "五轴点动目标 · 受调试和轴上限约束",
+                    r#"{"xy": 15, "z": 5}"#,
+                ),
+                hint(
                     "zhulong_z_first",
                     "烛龙 V2 · Z 正向完成后 XY 负向同时回零",
-                    r#"{"xy_target_mm_s": 20, "z_target_mm_s": 5, "latch_target_mm_s": 3, "xy_search_mm_s": 2, "z_search_mm_s": 1}"#,
+                    r#"{"xy_target_mm_s": 35, "z_target_mm_s": 10, "xy_latch_target_mm_s": 10, "z_latch_target_mm_s": 3, "xy_search_mm_s": 2, "z_search_mm_s": 1}"#,
                 ),
                 hint(
                     "xy_target_mm_s",
                     "XY 首次寻零目标 · mm/s，仅记录，不控制运动",
-                    "20",
+                    "35",
                 ),
                 hint(
                     "z_target_mm_s",
                     "Z 首次向上寻零目标 · mm/s，仅记录，不控制运动",
-                    "5",
+                    "10",
                 ),
+                hint("xy_latch_target_mm_s", "XY 二次触发 mm/s · 目标值", "10"),
+                hint("z_latch_target_mm_s", "Z 二次触发 mm/s · 目标值", "3"),
+                hint("xy_retreat_mm", "XY 限位退让 mm · 目标值", "20"),
+                hint("z_retreat_mm", "Z 限位退让 mm · 目标值", "10"),
+                hint("xy_retreat_mm_s", "XY 限位退让 mm/s · 目标值", "10"),
+                hint("z_retreat_mm_s", "Z 限位退让 mm/s · 目标值", "5"),
                 hint(
                     "latch_target_mm_s",
                     "XYZ 二次触发目标 · mm/s，仅记录，不控制运动",
@@ -91,6 +102,11 @@ pub(crate) fn fields(name: &str, installed: bool) -> Vec<Hint> {
                     "xy_search_mm_s",
                     "XY 首次寻零调试速度 · mm/s，需满足制动余量",
                     "2",
+                ),
+                hint(
+                    "orbit_50_fixture",
+                    "仅限已验收假刀工装 · 回零后依次 X180 Y125 Z-15 再转位",
+                    r#""plastic-x180-y125-z-15-v1""#,
                 ),
                 hint("z_search_mm_s", "Z 向上寻零调试速度 · mm/s", "1"),
                 hint("axes", "轴顺序 · XYZ / XYZC / XYZBC", "\"\""),
@@ -149,14 +165,14 @@ pub(crate) fn fields(name: &str, installed: bool) -> Vec<Hint> {
                 hint(
                     "limit_inputs",
                     "烛龙 V2 · 六个限位 GPIO，不能与已启用的急停共用",
-                    r#"{"x_neg":20,"x_pos":23,"y_neg":21,"y_pos":24,"z_neg":22,"z_pos":31}"#,
+                    r#"{"x_neg":20,"x_pos":23,"y_neg":21,"y_pos":24,"z_neg":31,"z_pos":22}"#,
                 ),
                 hint("x_neg", "X 负限位及回零 · GPIO 20–33", "20"),
                 hint("x_pos", "X 正限位 · GPIO 20–33", "23"),
                 hint("y_neg", "Y 负限位及回零 · GPIO 20–33", "21"),
                 hint("y_pos", "Y 正限位 · GPIO 20–33", "24"),
-                hint("z_neg", "Z 负限位 · GPIO 20–33", "22"),
-                hint("z_pos", "Z 正限位及回零 · GPIO 20–33", "31"),
+                hint("z_neg", "Z 负限位 · GPIO 20–33，31 为编码器 2 A", "31"),
+                hint("z_pos", "Z 正限位及回零 · GPIO 20–33，默认 22", "22"),
             ]
         }
         _ => {}
@@ -167,16 +183,24 @@ pub(crate) fn fields(name: &str, installed: bool) -> Vec<Hint> {
         .iter()
         .copied()
         .chain(["drive"])
+        .chain((name == "axes/C.json").then_some("wrappedRotary"))
         .filter_map(|key| {
             if motor_field(key) != motors {
                 return None;
             }
             let detail = match key {
+                "wrappedRotary" => {
+                    return Some(hint(
+                        key,
+                        "五轴 C · 0 保留限位，1 连续旋转并手动回零，需移除行程和上下限",
+                        "\"0\"",
+                    ));
+                }
                 "min" if rotary => "软限位下限 · °",
                 "max" if rotary => "软限位上限 · °",
                 "min" => "软限位下限 · mm",
                 "max" => "软限位上限 · mm",
-                "maxFeed" if rotary => "最大速度 · °/min，大于零",
+                "maxFeed" if rotary => "轴上限 · °/min，已回零普通点动最高 300，手动回零最高 30",
                 "maxFeed" => "最大速度 · mm/min，大于零",
                 "acceleration" if rotary => "最大加速度 · °/s²，大于零",
                 "acceleration" => "最大加速度 · mm/s²，大于零",
@@ -209,6 +233,14 @@ mod tests {
         let linear = fields("axes/X.json", false);
         let rotary = fields("axes/B.json", false);
         let motor = fields("motors.json", false);
+        assert!(fields("axes/C.json", false)
+            .iter()
+            .any(|h| h.key == "wrappedRotary"));
+        assert!(!rotary
+            .iter()
+            .chain(&linear)
+            .chain(&motor)
+            .any(|h| h.key == "wrappedRotary"));
         assert!(!linear.iter().any(|h| h.key == "angleMin"));
         assert!(rotary.iter().any(|h| h.key == "angleMin"));
         for (list, unit) in [(&linear, "mm/min"), (&rotary, "°/min")] {

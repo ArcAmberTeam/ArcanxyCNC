@@ -34,10 +34,13 @@ function workPosition(data: Record<string, unknown>): MachineReadings['position'
   relative[0] = x * Math.cos(angle) - y * Math.sin(angle)
   relative[1] = x * Math.sin(angle) + y * Math.cos(angle)
   const position: MachineReadings['position'] = {}
+  const limits = data.axisLimits as Record<string, Record<string, unknown>> | undefined
   for (const axis of jogAxes) {
     const i = 'XYZABCUVW'.indexOf(axis)
     const units = 'ABC'.includes(axis) ? data.angularUnits : data.linearUnits
-    if (axes.includes(axis) && finite(units) && units > 0) position[axis] = (relative[i] - g92Offset[i]) / units
+    if (!axes.includes(axis) || !finite(units) || units <= 0) continue
+    const value = (relative[i] - g92Offset[i]) / units
+    position[axis] = axis === 'C' && limits?.C?.wrappedRotary === true ? ((value % 360) + 360) % 360 : value
   }
   return position
 }

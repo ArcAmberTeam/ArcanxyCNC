@@ -1,0 +1,3 @@
+# Preserve byte-exact CAD resources used by the demo identity check.
+*.step binary
+*.stl binary

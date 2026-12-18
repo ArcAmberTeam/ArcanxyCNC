@@ -13,7 +13,7 @@ import {
 import { workspaceSections, type WorkspaceSection } from './navigation'
 
 const activeSection = defineModel<WorkspaceSection>({ required: true })
-const props = defineProps<{ canEstop: boolean; estop: boolean | null; resetPending: boolean; startDisabled: boolean; terminalEnabled: boolean }>()
+const props = defineProps<{ demoActive: boolean; canEstop: boolean; estop: boolean | null; resetPending: boolean; startDisabled: boolean; terminalEnabled: boolean }>()
 const visibleSections = computed(() => workspaceSections.filter(section => section.id !== 'terminal' || props.terminalEnabled))
 const waitingForReset = computed(() => props.estop === true && props.resetPending)
 const estopLabel = computed(() => {
@@ -25,7 +25,7 @@ const estopAction = computed(() => {
   if (waitingForReset.value) return '等待复位反馈'
   return props.estop === true ? '点击确认解除急停' : '点击立即急停'
 })
-const emit = defineEmits<{ startCycle: []; setEmergencyStop: [enabled: boolean] }>()
+const emit = defineEmits<{ stopDemo: []; startCycle: []; setEmergencyStop: [enabled: boolean] }>()
 </script>
 
 <template>
@@ -59,7 +59,8 @@ const emit = defineEmits<{ startCycle: []; setEmergencyStop: [enabled: boolean] 
       </nav>
     </SidebarContent>
     <SidebarFooter class="px-3 pb-4 pt-3">
-      <Button type="button" :disabled="startDisabled" title="按当前回零方案启动加工"
+      <Button v-if="demoActive" variant="destructive" class="h-11 rounded-2xl" @click="emit('stopDemo')">停止演示</Button>
+      <Button v-else type="button" :disabled="startDisabled || activeSection === 'models'" title="按当前回零方案启动加工"
         class="h-11 w-full gap-1.5 rounded-2xl p-0" @click="emit('startCycle')">
         <Play class="size-5" :stroke-width="1.75" aria-hidden="true" />
         <span class="text-xs leading-none">启动</span>

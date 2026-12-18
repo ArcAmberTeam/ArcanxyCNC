@@ -53,11 +53,27 @@ const rotaryPads = computed(() => {
   }
   return pads
 })
+function jogLabel(axis: JogAxis) {
+  const entry = props.state.axes[axis]
+  if (!entry?.jogTarget) return ''
+  const actual = Math.min(entry.maxFeed / 60, entry.jogTarget)
+  const unit = entry.unit === 'deg' ? '°/s' : 'mm/s'
+  const reason = props.state.commissioningJog ? '调试限速' : props.state.jogMode === 'joint' ? '关节限速' : '轴限速'
+  return actual < entry.jogTarget ? `目标 ${entry.jogTarget} · ${reason} ${actual} ${unit}` : `${actual} ${unit}`
+}
+function groupLabel(first: JogAxis, second?: JogAxis) {
+  const label = jogLabel(first)
+  if (!second || label === jogLabel(second)) return label
+  return [first, second].map(axis => jogLabel(axis) && `${axis} ${jogLabel(axis)}`).filter(Boolean).join(' / ')
+}
 const linearFeed = 900
 const rotaryFeed = 30
 function start(axis: JogAxis, direction: JogDirection) {
-  const limit = props.state.axes[axis]?.maxFeed
-  if (limit && limit > 0) emit('start', { axis, direction, feedRate: Math.min(limit, 'ABC'.includes(axis) ? rotaryFeed : linearFeed) })
+  const entry = props.state.axes[axis]
+  if (!entry || !(entry.maxFeed > 0)) return
+  const fallback = 'ABC'.includes(axis) ? rotaryFeed : linearFeed
+  const requested = entry.jogTarget ? entry.jogTarget * 60 : fallback
+  emit('start', { axis, direction, feedRate: Math.min(entry.maxFeed, requested) })
 }
 onUnmounted(() => emit('stop'))
 </script>
@@ -66,6 +82,8 @@ onUnmounted(() => emit('stop'))
   <div class="manual-page">
     <header class="control-header">
       <h1 id="manual-title">手动控制</h1>
+      <span v-if="showAxes && !showConfiguration && !state.canHomeAll && state.homeReason"
+        role="status" class="ml-3 text-sm text-muted-foreground">回零不可用 · {{ state.homeReason }}</span>
     </header>
     <section class="control-card" :class="{ overview: !showAxes && !showConfiguration }" aria-labelledby="manual-title">
       <span id="manual-connection-status" class="sr-only">
@@ -98,7 +116,7 @@ onUnmounted(() => emit('stop'))
         </SidebarMenuButton>
         <Dialog v-model:open="confirmHoming">
           <DialogTrigger as-child>
-            <Button type="button" variant="outline" class="ml-auto" :disabled="submittingHome || (!state.canHomeAll && !browserPreview)">回零</Button>
+            <Button type="button" variant="outline" class="ml-auto" :title="state.homeReason" :disabled="submittingHome || (!state.canHomeAll && !browserPreview)">回零</Button>
           </DialogTrigger>
           <DialogContent class="sm:max-w-sm" :show-close-button="false">
             <DialogTitle>确认回零</DialogTitle>
@@ -127,17 +145,17 @@ onUnmounted(() => emit('stop'))
       </div>
       <div v-else class="axis-modules" :class="{ 'linear-only': !rotaryPads.length }">
         <section v-if="xy.length" class="axis-module" aria-labelledby="xy-title">
-          <h2 id="xy-title">{{ xy.join('') }}</h2>
+          <div class="text-center"><h2 id="xy-title">{{ xy.join('') }}</h2><small>{{ groupLabel(xy[0], xy[1]) }}</small></div>
           <AxisJogPad :label="xy.join('')" :vertical-axis="xy.includes('X') ? 'X' : 'Y'" :horizontal-axis="xy.length === 2 ? 'Y' : undefined" :state="state" @start="start" @stop="emit('stop')" />
         </section>
 
         <section v-if="displayedAxes.includes('Z')" class="axis-module" aria-labelledby="z-title">
-          <h2 id="z-title">Z</h2>
+          <div class="text-center"><h2 id="z-title">Z</h2><small>{{ jogLabel('Z') }}</small></div>
           <AxisJogPad label="Z" vertical-axis="Z" :state="state" @start="start" @stop="emit('stop')" />
         </section>
 
         <section v-for="pad in rotaryPads" :key="pad.label" class="axis-module" :aria-label="pad.label + ' 旋转控制'">
-          <h2>{{ pad.label }}</h2>
+          <div class="text-center"><h2>{{ pad.label }}</h2><small>{{ groupLabel(pad.vertical, pad.horizontal) }}</small></div>
           <AxisJogPad :label="pad.label" :vertical-axis="pad.vertical" :horizontal-axis="pad.horizontal" :state="state" @start="start" @stop="emit('stop')" />
         </section>
       </div>
@@ -226,6 +244,13 @@ onUnmounted(() => emit('stop'))
 .control-error, .control-reason { flex-basis: 100%; font-size: 12px; }
 .control-error { color: var(--destructive); }
 .control-reason { color: var(--muted-foreground); }
+
+@media (min-width: 801px) and (max-height: 660px) {
+  .control-header { padding: 6px 24px 12px; }
+  .axis-modules { padding: 16px 20px; }
+  .axis-module { gap: 18px; }
+  .jog-settings { padding: 12px 24px; }
+}
 
 @media (max-width: 800px) {
   .axis-modules { grid-template-columns: 1fr; padding: 32px 24px; gap: 28px; }

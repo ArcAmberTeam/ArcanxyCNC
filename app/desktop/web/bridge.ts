@@ -109,7 +109,24 @@ export interface JogRequest {
   feedRate: number
 }
 
+export type LimitDecision = 'acknowledge' | 'abort' | 'resume' | 'retreat'
+export interface LimitFault {
+  id: string
+  contacts: readonly string[]
+  context: 'idle' | 'jog' | 'program'
+  active: boolean
+  acknowledged: boolean
+  canResume: boolean
+  canRetreat: boolean
+  recovering: boolean
+  plan: { axis: 'X' | 'Y' | 'Z'; direction: JogDirection; distance: number; speed: number } | null
+}
+
+export const orbitFixture = 'plastic-x180-y125-z-15-v1'
+
 export interface ControlState {
+  limitFault: LimitFault | null
+  commissioningJog: boolean
   readings: MachineReadings | null
   serviceConnected: boolean
   connected: boolean
@@ -118,24 +135,37 @@ export interface ControlState {
   canSetPower: boolean
   powered: boolean | null
   canHomeAll: boolean
+  blockDelete: boolean | null
+  canSetBlockDelete: boolean
+  homeReason: string
   manualHomingAxes: readonly JogAxis[]
   canConfirmManualHome: boolean
   canCancelManualHome: boolean
   programFile: string | null
+  orbitDemoActive: boolean
+  orbitDemoFixture: boolean
+  orbitDemoReady: boolean
+  orbitDemoReason: string
+  parkedXYZ: readonly number[] | null
+  parkedBC: readonly number[] | null
+  linearUnits: number | null
+  canLoadProgram: boolean
   canStartCycle: boolean
   canEstop: boolean
   estop: boolean | null
   jogging: boolean
   activeAxes: readonly ActiveAxis[] | null
-  axes: Partial<Record<JogAxis, { maxFeed: number; unit: 'mm' | 'deg' }>>
+  axes: Partial<Record<JogAxis, { maxFeed: number; jogTarget?: number; unit: 'mm' | 'deg' }>>
   reason: string
   error: string
   commandState: string
 }
 
 export interface ControlBridge {
+  setBlockDelete(enabled: boolean): Promise<void>
   setPower(enabled: boolean): Promise<void>
-  homeAll(clearanceConfirmed: true): Promise<void>
+  homeAll(clearanceConfirmed: true, orbitRevision?: string): Promise<void>
+  handleLimit(id: string, decision: LimitDecision): Promise<void>
   finishManualHome(decision: 'confirm' | 'cancel'): Promise<void>
   setSpindle(direction: -1 | 0 | 1, rpm?: number): Promise<void>
   setFlood(enabled: boolean): Promise<void>
@@ -145,6 +175,9 @@ export interface ControlBridge {
   startJog(request: JogRequest): Promise<void>
   stopJog(): void
   chooseProgram(): Promise<void>
+  startDemo(revision: string, xyz: readonly number[], confirmed: true, fixture?: { id: typeof orbitFixture; bc: readonly number[] }): Promise<void>
+  stopDemo(): Promise<void>
+  startModel(name: string, revision: string, confirmed: true): Promise<void>
   startCycle(file: string): Promise<void>
   emergencyStop(): Promise<void>
   resetEmergencyStop(confirmed: true): Promise<void>
@@ -153,8 +186,31 @@ export interface ControlBridge {
 
 export function offlineState(reason: string): ControlState {
   return {
-    serviceConnected: false, connected: false, canJog: false, jogMode: null, canSetPower: false, powered: null, canHomeAll: false, canEstop: false, estop: null,
-    manualHomingAxes: [], canConfirmManualHome: false, canCancelManualHome: false,
-    programFile: null, canStartCycle: false, jogging: false, axes: {}, activeAxes: null, readings: null, reason, error: '', commandState: 'disconnected',
+    blockDelete: null, canSetBlockDelete: false,
+    serviceConnected: false, connected: false, canJog: false, jogMode: null, canSetPower: false, powered: null, canHomeAll: false, homeReason: reason, canEstop: false, estop: null,
+    limitFault: null, commissioningJog: false, manualHomingAxes: [], canConfirmManualHome: false, canCancelManualHome: false,
+    orbitDemoActive: false, orbitDemoFixture: false, orbitDemoReady: false, orbitDemoReason: reason, parkedXYZ: null, parkedBC: null, linearUnits: null,
+    programFile: null, canLoadProgram: false, canStartCycle: false, jogging: false, axes: {}, activeAxes: null, readings: null, reason, error: '', commandState: 'disconnected',
   }
+}
+
+export interface ModelEntry {
+  name: string
+  revision: string
+  modified: number
+  models: string[]
+  orbit?: boolean
+  orbitProgram?: string
+  cover?: string
+  program?: string
+  issue: string
+}
+
+export interface ModelLibraryBridge {
+  list(): Promise<{ directory: string; entries: ModelEntry[] }>
+  read(name: string, revision: string, file: string): Promise<ArrayBuffer>
+}
+
+declare global {
+  interface Window { cncModels?: ModelLibraryBridge }
 }

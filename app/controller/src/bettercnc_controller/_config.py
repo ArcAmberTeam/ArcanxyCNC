@@ -6,6 +6,7 @@ import re
 
 AXES = "XYZABCUVW"
 SYSTEMS = ("G54", "G55", "G56", "G57", "G58", "G59", "G59.1", "G59.2", "G59.3")
+ORBIT_FIXTURE = "plastic-x180-y125-z-15-v1"
 Z_FIRST_REVISION = "zhulong-z-first-v1"
 BC_HOMING_REVISION = "bc-xyz-parallel-homing-20261124"
 
@@ -58,6 +59,8 @@ class Configuration:
                 "max": self.number(section, "MAX_LIMIT"),
                 "maxVelocity": self.number(section, "MAX_VELOCITY"),
             }
+            if axis == "C" and self.get(section, "WRAPPED_ROTARY") == "1":
+                self.axis_limits[axis]["wrappedRotary"] = True
         for joint in range(self.joints):
             section = "JOINT_" + str(joint)
             self.joint_limits[joint] = self.number(section, "MAX_VELOCITY")
@@ -82,7 +85,22 @@ class Configuration:
         section = "BETTERCNC_HOMING"
         self.manual_axes = self.get(section, "MANUAL_HOMING") or ""
         self.z_first = self.get(section, "CONFIGURATION_REVISION") == Z_FIRST_REVISION
+        self.orbit_fixture = self.z_first and self.get(section, "ORBIT_50_FIXTURE") == ORBIT_FIXTURE
         self.commissioning_jog = self.get(section, "RUNTIME_MODE") == "JOG"
+        self.jog_targets = {}
+        if self.z_first:
+            for axis in "XYZ":
+                target = self.number("BETTERCNC_JOG", "Z_MM_S" if axis == "Z" else "XY_MM_S")
+                if target is not None:
+                    if not 0 < target <= (5 if axis == "Z" else 15):
+                        raise ValueError("点动目标超出范围")
+                    self.jog_targets[axis] = target
+            for axis in "BC":
+                target = self.number("BETTERCNC_JOG", axis + "_DEG_S")
+                if target is not None:
+                    if not 0 < target <= 5:
+                        raise ValueError("旋转轴点动目标超出范围")
+                    self.jog_targets[axis] = target
         if self.commissioning_jog and not self._valid_jog_profile():
             raise ValueError("低速点动配置未通过安全校验")
         self.dedicated_homing = (
@@ -133,7 +151,7 @@ class Configuration:
     def _homing_policy(self):
         """Validate the effective, package-prepared INI; never infer measured travel."""
         if self.commissioning_jog:
-            return "低速点动调试中，逐轴核实通道、距离及方向后再验收回零"
+            return "低速点动调试中，需验收电机映射、方向、距离和回零速度"
         section = "BETTERCNC_HOMING"
         if (
             self.get(section, "PROFILE") != "zhulong-v2"
@@ -236,6 +254,15 @@ class Configuration:
     def _z_first_policy(self):
         section = "BETTERCNC_HOMING"
         layout = "XYZ" + self.manual_axes
+        if self.get(section, "ORBIT_50_FIXTURE") is not None and (
+            not self.orbit_fixture
+            or layout != "XYZBC"
+            or not self.axis_limits["C"].get("wrappedRotary")
+            or self.get(section, "RUNTIME_MODE") != "READY"
+            or self.get(section, "SAFETY_CHAIN_VERIFIED") != "YES"
+            or self.get(section, "DRIVE_WIRING_AND_SCALE_VERIFIED") != "YES"
+        ):
+            return "回零未配置：请核实 Orbit 50 假刀工装与整机验收"
         if (
             layout not in ("XYZ", "XYZC", "XYZBC")
             or self.joints != len(layout)
@@ -249,6 +276,14 @@ class Configuration:
         for joint, axis in enumerate(layout):
             key = f"JOINT_{joint}"
             rotary = joint >= 3
+            coord = f"AXIS_{axis}"
+            wrapped = self.get(coord, "WRAPPED_ROTARY")
+            if (
+                wrapped not in (None, "0", "1")
+                or self.get(key, "WRAPPED_ROTARY") is not None
+                or (wrapped == "1" and (layout != "XYZBC" or axis != "C"))
+            ):
+                return f"回零未配置：{axis} 轴连续旋转配置无效"
             if (
                 self.get(key, "TYPE") != ("ANGULAR" if rotary else "LINEAR")
                 or not self.number(key, "STEP_SCALE")
@@ -268,9 +303,23 @@ class Configuration:
                     or self.number(key, "HOME_LATCH_VEL") != 0
                     or self.number(key, "HOME_OFFSET") != 0
                     or self.get(key, "HOME_IGNORE_LIMITS") not in (None, "NO")
-                    or self.number(f"AXIS_{axis}", "MEASURED_TRAVEL_DEG") != 180
                 ):
                     return f"回零未配置：{axis} 轴必须排除自动搜索并在当前位置置零"
+                if wrapped == "1":
+                    if self.get(coord, "TYPE") != "ANGULAR" or any(
+                        self.get(target, field) is not None
+                        for target in (key, coord)
+                        for field in (
+                            "MIN_LIMIT",
+                            "MAX_LIMIT",
+                            "MEASURED_TRAVEL_DEG",
+                            "ESTIMATED_TRAVEL",
+                        )
+                    ):
+                        return "回零未配置：连续旋转的 C 轴须为角度轴且不设行程或上下限"
+                    continue
+                if self.number(coord, "MEASURED_TRAVEL_DEG") != 180:
+                    return f"回零未配置：{axis} 轴总行程应为 180°"
                 limits = (-90, 90)
             else:
                 travel = self.number(section, f"TRAVEL_{axis}_MM")
@@ -287,13 +336,24 @@ class Configuration:
                     or self.number(key, "HOME_BACKOFF_VEL") != 2
                     or self.number(key, "HOME_FINAL_VEL") != 2
                     or self.get(key, "HOME_IGNORE_LIMITS") != "YES"
-                    or not 0.5 < speed <= (5 if z else 15)
+                    or not 0.5 < speed <= (10 if self.orbit_fixture else 5 if z else 15)
                     or max(speed, 2) > self.joint_limits[joint]
                     or accel <= 0
                     or speed**2 / (2 * accel) + speed * 0.010 > 0.5
                 ):
                     return f"回零未配置：{axis} 轴行程、速度、顺序或退开量不符"
                 limits = (10 - travel, 0) if z else (0, travel - 10)
+                if self.orbit_fixture:
+                    maximum = 10 if z else 15
+                    if (
+                        speed != 10
+                        or accel != 500
+                        or travel != (210, 250, 50)[joint]
+                        or self.joint_limits[joint] != maximum
+                        or self.axis_limits[axis]["maxVelocity"] != maximum
+                        or self.number(coord, "MAX_ACCELERATION") != 500
+                    ):
+                        return "回零未配置：Orbit 50 寻零速度、加速度或行程不符"
             for target in (key, "AXIS_" + axis):
                 low = self.number(target, "MIN_LIMIT")
                 high = self.number(target, "MAX_LIMIT")
@@ -302,9 +362,12 @@ class Configuration:
                     or high is None
                     or not limits[0] <= low <= 0 <= high <= limits[1]
                     or high - low <= 5
-                    or (rotary and (low, high) != limits)
+                    or ((rotary or self.orbit_fixture) and (low, high) != limits)
                 ):
                     return f"回零未配置：{axis} 轴软限位与行程不符"
+        if self.orbit_fixture:
+            # Each signed search speed was checked against the matched fixture above.
+            return ""
         xy = self.number("JOINT_0", "HOME_SEARCH_VEL")
         if xy != self.number("JOINT_1", "HOME_SEARCH_VEL") or -xy <= self.number(
             "JOINT_2", "HOME_SEARCH_VEL"
@@ -356,6 +419,8 @@ class Configuration:
             "spindleMax": self.spindle_max,
             "maxVelocityLimit": self.max_velocity,
             "jogMaxVelocity": self.jog_max_velocity,
+            "jogTargets": self.jog_targets,
+            "commissioningJog": self.commissioning_jog,
             "jointMap": self.joint_map,
             "axisLimits": self.axis_limits,
             "noForceHoming": self.no_force_homing,

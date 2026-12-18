@@ -10,10 +10,12 @@ from dataclasses import dataclass
 
 from bettercnc_error_records import report
 
+from . import _orbit
 from ._config import AXES, SYSTEMS, Configuration
 from ._files import atomic_write, confined_path, tool_table
 from ._hal_feedback import HalFeedback
 from ._homing_requests import HomingRequests
+from ._limit_fault import LimitFault, contacts
 from ._received import ACTIVE, ReceivedPrograms
 from ._status import observe, offline
 
@@ -29,6 +31,7 @@ class _Step:
     active_result: bool = False
     phase: str | None = None
     required_file: str | None = None
+    orbit: _orbit.Segment | None = None
 
 
 # --------#
@@ -54,8 +57,11 @@ class Controller:
         self._closed = False
         self._steps = deque()
         self._action = ""
+        self._confirmed_home_serial = None
         self._error_context = {}
         self._jogs = set()
+        self._jog_contact = None
+        self._limit = None
         self._manual_pending = ""
         self._errors = deque(maxlen=100)
         self._command_state = "idle"
@@ -70,6 +76,9 @@ class Controller:
         return getattr(self._module, name)
 
     def _result(self, state, message):
+        if state in ("error", "unknown") and self._orbit_active():
+            if not self._cancel_orbit():
+                state, message = "unknown", "演示停止未确认，请现场急停检查"
         if state in ("error", "unknown"):
             report("controller", "command_" + state, message, self._error_context)
         if (
@@ -85,14 +94,82 @@ class Controller:
                 message = "XYZ 已回零，请手动调整旋转轴并确认"
         if self._action == "machine.manual-home-confirm" and state in ("completed", "unknown"):
             self._manual_pending = ""
+            if state == "completed":
+                self._confirmed_home_serial = self._stat.echo_serial_number
+        if (
+            state == "completed"
+            and self._limit
+            and self._action in ("program.stop", "program.resume")
+        ):
+            if not self._limit.active:
+                self._limit = None
+            elif self._action == "program.stop":
+                self._limit.acknowledged = True
+        if (
+            self._limit
+            and self._limit.recovering
+            and state == "completed"
+            and self._action == "jog.stop"
+        ):
+            self._limit = None
+        if state == "unknown" and self._limit:
+            self._limit.trusted = False
         self._command_state = state
         self._command_message = message
         if state in ("completed", "error", "unknown"):
             self._steps.clear()
         self._publish()
 
+    def _limit_info(self):
+        if not self._limit or not self._snapshot["connected"]:
+            return None
+        return self._limit.snapshot(
+            self._snapshot, self._config, not self._steps and not self._jogs
+        )
+
+    def _observe_limits(self, previous):
+        if not self._config.z_first:
+            self._limit = None
+            return
+        pins = contacts(self._stat, self._config)
+        s = self._snapshot
+        old = self._limit
+        if pins and (not old or not old.active or old.pins != pins):
+            self._limit = LimitFault(
+                pins,
+                previous,
+                s,
+                self._stat,
+                self._config,
+                self._jog_contact if self._jogs else None,
+            )
+            if old:
+                self._limit.trusted = False
+                if old.context == "program" and not old.acknowledged:
+                    self._limit.context = "program"
+            self._manual_pending = ""
+            if self._command_state == "unknown":
+                self._limit.trusted = False
+            if self._steps and self._action not in (
+                "program.stop",
+                "machine.estop",
+                "machine.power",
+                "jog.stop",
+                "spindle.stop",
+            ):
+                self._result("error", "触发硬限位，后续步骤已取消")
+        if self._limit:
+            self._limit.observe(pins, s, self._stat, self._module)
+            if not pins and (self._limit.acknowledged or self._limit.context == "idle"):
+                self._limit = None
+
     def _publish(self):
+        orbit_reason = self._orbit_reason()
         self._snapshot.update(
+            orbitDemoFixture=bool(self._config and self._config.orbit_fixture),
+            orbitDemoReason=orbit_reason,
+            orbitDemoActive=self._orbit_active(),
+            limitFault=self._limit_info(),
             manualHomingAxes=list(self._manual_pending),
             camJob=deepcopy(self._cam_job),
             commandState=self._command_state,
@@ -101,6 +178,80 @@ class Controller:
             capabilities=self._capabilities(),
             homeAllUnavailableReason=self._home_all_unavailable_reason(),
         )
+        self._snapshot["capabilities"][_orbit.ACTION] = not orbit_reason
+
+    def _orbit_active(self):
+        return bool(self._steps and self._steps[0].orbit is not None)
+
+    def _cancel_orbit(self):
+        # Cancel the entire sequence before best-effort stop, including a lost send receipt.
+        segment = self._steps[0].orbit
+        self._steps.clear()
+        self._jogs.discard((0, segment.index))
+        try:
+            self._command.jog(self._constant("JOG_STOP"), 0, segment.index)
+        except Exception:
+            return False
+        return True
+
+    def _orbit_reason(self, moving=None):
+        s = self._snapshot
+        if self._closed or not s["connected"]:
+            return "控制器未连接"
+        if self._limit or not self._switches_clear() or self._manual_pending:
+            return "请检查限位、驱动报警和手动回零状态"
+        if self._cam_job and self._cam_job["state"] in ACTIVE:
+            return "存在 CAM 作业"
+        reason = _orbit.reason(s, self._config, self._stat, self._module)
+        if reason:
+            return reason
+        if moving is not None:
+            if moving.fixture != self._config.orbit_fixture:
+                return "工装方案变化，请重新核实机床状态"
+            return moving.check(s, True)
+        if self._steps or self._jogs or s["busy"] or s["velocity"] != 0:
+            return "请等待机床和命令空闲"
+        if self._stat.state != self._constant("RCS_DONE"):
+            return "请检查上条机床命令状态"
+        if self._config.orbit_fixture:
+            if (
+                self._action != "machine.manual-home-confirm"
+                or self._command_state != "completed"
+                or self._confirmed_home_serial != self._stat.echo_serial_number
+            ):
+                return "请先执行整机回零并现场确认 B/C 零点"
+            if any(
+                abs(x) > _orbit.PARK_TOL
+                for key in ("actualPosition", "commandedPosition")
+                for x in s[key][:3]
+            ):
+                return "假刀演示起点要求 XYZ 机床坐标均为零"
+        for key in ("actualPosition", "commandedPosition"):
+            if any(abs(s[key][i]) > _orbit.ANGLE_TOL for i in (4, 5)):
+                return "演示起点要求 B、C 机床坐标均为 0°"
+        return ""
+
+    def _orbit_plan(self, payload):
+        reason = self._orbit_reason()
+        self._require(not reason, reason)
+        fixture = self._config.orbit_fixture
+        park = _orbit.verified_park(payload, fixture)
+        steps = []
+        for move in _orbit.segments(park, self._snapshot, fixture):
+            if not steps:
+                reason = move.check(self._snapshot, False)
+                self._require(not reason, reason)
+            step = self._step(
+                "jog",
+                self._constant("JOG_INCREMENT"),
+                0,
+                move.index,
+                guard="camReady",
+                expected=lambda move=move: move.finished(self._snapshot),
+            )
+            step.orbit = move
+            steps.append(step)
+        return steps
 
     def _home_all_unavailable_reason(self):
         if self._capabilities()["machine.home-all"]:
@@ -120,6 +271,11 @@ class Controller:
         return "回零不可用：HOME_SEQUENCE 或轴配置无效"
 
     def _disconnect(self, message):
+        self._confirmed_home_serial = None
+        if self._orbit_active():
+            self._cancel_orbit()
+            self._command_state = "unknown"
+            self._command_message = "演示连接中断，请现场确认已停止"
         if self._snapshot.get("connected") or self._snapshot.get("message") != message:
             report("controller", "connection_lost", message, self._error_context)
         if self._cam_job and self._cam_job["state"] in ACTIVE:
@@ -138,6 +294,8 @@ class Controller:
         self._stat = self._command = self._error_channel = None
         if self._hal_feedback is not None:
             self._hal_feedback.close()
+        if self._limit:
+            self._limit.trusted = False
         self._snapshot = offline(message)
         self._publish()
 
@@ -164,7 +322,9 @@ class Controller:
                 os.path.realpath(path) if path else None
             ):
                 self._config = Configuration(self._module, path)
+            previous = self._snapshot
             self._snapshot = observe(self._stat, self._module, self._config)
+            self._observe_limits(previous)
             rpm, geometry = (
                 self._hal_feedback.read(self._config.kinematics_model)
                 if self._hal_feedback is not None
@@ -172,6 +332,7 @@ class Controller:
             )
             self._snapshot.update(spindleFeedbackRpm=rpm, rtcpGeometry=geometry)
             if not self._snapshot["powered"] or self._snapshot["estop"]:
+                self._confirmed_home_serial = None
                 self._jogs.clear()
             if self._manual_pending and not self._manual_context():
                 self._manual_pending = ""
@@ -190,6 +351,10 @@ class Controller:
                 kind, message = error
                 is_error = kind in (self._constant("NML_ERROR"), self._constant("OPERATOR_ERROR"))
                 self._errors.append({"kind": int(kind), "message": str(message), "error": is_error})
+                if is_error:
+                    self._confirmed_home_serial = None
+                if is_error and self._limit:
+                    self._limit.trusted = False
                 if is_error and self._manual_pending:
                     self._manual_pending = ""
                     if self._jogs and self._action != "jog.stop":
@@ -200,6 +365,13 @@ class Controller:
                 if is_error and self._steps:
                     self._result("error", str(message))
             cam_active = self._cam_job and self._cam_job["state"] in ACTIVE
+            if self._orbit_active():
+                current = self._steps[0]
+                reason = self._orbit_reason(current.orbit)
+                if reason:
+                    self._result("error", reason)
+                elif self._clock() - current.sent_at > 10:
+                    self._result("unknown", "演示转位超时，取消剩余动作")
             if self._steps and (
                 cam_active
                 or self._action
@@ -233,6 +405,14 @@ class Controller:
             raise ValueError(message)
 
     def _guard(self, name):
+        if (
+            self._config
+            and self._config.orbit_fixture
+            and name in ("homeReset", "cyclePower", "homing", "manualHome")
+        ):
+            self._require(
+                not _orbit.tool_reason(self._snapshot), "假刀回零要求刀号为零、主轴和冷却停止"
+            )
         if name == "homeReset":
             s = self._snapshot
             self._require(s["connected"] and s["taskState"] == "estop", "机床急停状态已变化")
@@ -378,11 +558,16 @@ class Controller:
                 confirmed = step.expected is None or step.expected()
                 done = self._stat.state == self._constant("RCS_DONE")
                 if confirmed and (done or step.active_result):
+                    if step.orbit is not None:
+                        self._jogs.discard((0, step.orbit.index))
                     if step.method == "abort":
                         self._jogs.clear()
                     elif step.method == "jog" and step.args[0] == self._constant("JOG_STOP"):
                         self._jogs.discard((step.args[1], step.args[2]))
                     self._steps.popleft()
+                    if self._steps and step.orbit and step.orbit.index >= 4:
+                        # Retain the original XYZ readings throughout the entire rotary sequence.
+                        self._steps[0].orbit.locked = step.orbit.locked
                     if not self._steps:
                         self._result("completed", "LinuxCNC 已确认命令：" + self._action)
                         return
@@ -404,6 +589,19 @@ class Controller:
             step = self._steps[0]
         try:
             self._guard(step.guard)
+            if step.orbit is not None:
+                move = step.orbit
+                reason = self._orbit_reason(move) or move.check(self._snapshot, False)
+                self._require(not reason, reason)
+                self._require(self._snapshot["velocity"] == 0, "转台尚未停稳")
+                delta = move.end[move.index] - self._snapshot["commandedPosition"][move.index]
+                self._require(
+                    0 < abs(delta) <= _orbit.MAX_INCREMENT + _orbit.ANGLE_TOL, "演示步长超出范围"
+                )
+                step.args += (
+                    math.copysign(_orbit.speed(move.index, move.fixture), delta),
+                    abs(delta),
+                )
             if step.required_file is not None:
                 self._require(self._snapshot["file"] == step.required_file, "加工程序已变化")
                 if step.method == "auto":
@@ -430,6 +628,15 @@ class Controller:
             self._command_message = "等待 LinuxCNC 确认：" + self._action
             if step.method == "jog" and step.args[0] != self._constant("JOG_STOP"):
                 self._jogs.add((step.args[1], step.args[2]))
+                index = step.args[2]
+                labels = [a for a, js in self._config.joint_map.items() if js == [index]]
+                axis = (labels[0] if len(labels) == 1 else "?") if step.args[1] else AXES[index]
+                self._jog_contact = axis + ("+" if step.args[3] > 0 else "-")
+                if self._limit:
+                    self._limit.trusted = False
+                    self._limit.recovering = True
+            if self._limit and self._action in ("program.resume", "program.stop"):
+                self._limit.trusted = False
         except ValueError as error:
             self._result("error", str(error))
         except Exception as error:
@@ -469,6 +676,19 @@ class Controller:
         }
         try:
             self._guard("connected")
+            if action == "limit.acknowledge":
+                fault = self._limit
+                self._require(
+                    fault and fault.id == payload.get("id") and fault.context != "program",
+                    "限位状态已变化",
+                )
+                self._require(not self._jogs, "请先停止点动")
+                fault.acknowledged = True
+                fault.trusted = False
+                if not fault.active:
+                    self._limit = None
+                self._publish()
+                return True
             if self._config.commissioning_jog:
                 self._require(
                     action
@@ -489,6 +709,8 @@ class Controller:
             if self._steps and not emergency:
                 raise ValueError("上一条命令尚未确认")
             if emergency:
+                if self._orbit_active():
+                    self._cancel_orbit()
                 if self._cam_job and self._cam_job["state"] in ACTIVE:
                     self._update_cam(
                         self._cam_job,
@@ -537,10 +759,29 @@ class Controller:
         store.update(record, state, message)
 
     def _cam_idle(self):
+        self._require(not self._limit, "请先处理限位故障")
         self._require(not self._steps and not self._jogs, "上一条命令尚未完成")
         self._require(not self._cam_job or self._cam_job["state"] not in ACTIVE, "已有 CAM 作业")
 
+    def _can_set_block_delete(self):
+        s = self._snapshot
+        return (
+            s["connected"]
+            and not self._steps
+            and not self._jogs
+            and not self._manual_pending
+            and not self._limit
+            and not s["busy"]
+            and not s["paused"]
+            and s["velocity"] == 0
+            and self._stat.state == self._constant("RCS_DONE")
+            and not (self._cam_job and self._cam_job["state"] in ACTIVE)
+        )
+
     def _homing_setup(self, clearance_confirmed, *, power_on, reset_estop=False):
+        if self._config and self._config.orbit_fixture:
+            reason = _orbit.tool_reason(self._snapshot)
+            self._require(not reason, reason)
         self._require(clearance_confirmed is True, "必须确认当前装夹下的全部回零路径无干涉")
         reset = reset_estop and self._snapshot["estop"]
         enable = power_on and not self._snapshot["powered"]
@@ -797,6 +1038,40 @@ class Controller:
 
     def _plan(self, action, payload):
         s, config = self._snapshot, self._config
+        if action == _orbit.ACTION:
+            return self._orbit_plan(payload)
+        if self._limit:
+            info = self._limit_info()
+            if action == "jog.start" and info["canRetreat"] and payload == {"limitId": info["id"]}:
+                plan = info["plan"]
+                self._guard("homedIdle")
+                self._require(self._switches_clear(), "请检查限位开关和驱动报警")
+                return [
+                    self._step(
+                        "jog",
+                        self._constant("JOG_INCREMENT"),
+                        0,
+                        AXES.index(plan["axis"]),
+                        plan["direction"] * plan["speed"],
+                        plan["distance"],
+                        guard="homedIdle",
+                        active_result=True,
+                    )
+                ]
+            self._require(
+                action in ("program.stop", "spindle.stop")
+                or (action == "machine.estop" and self._boolean(payload, s["estop"]))
+                or (action == "machine.power" and not self._boolean(payload, s["powered"]))
+                or (
+                    action == "program.resume"
+                    and info["canResume"]
+                    and payload == {"limitId": info["id"]}
+                    and self._switches_clear()
+                ),
+                "请先处理限位故障，位置丢失后必须重新回零",
+            )
+        elif "limitId" in payload:
+            raise ValueError("限位故障已变化")
         if action == "machine.estop":
             enabled = self._boolean(payload, s["estop"])
             target = self._constant("STATE_ESTOP" if enabled else "STATE_ESTOP_RESET")
@@ -897,6 +1172,8 @@ class Controller:
                 )
             ]
         if action in ("program.optional", "program.block-delete"):
+            if action == "program.block-delete":
+                self._require(self._can_set_block_delete(), "请在机床空闲时更改程序段跳过")
             key, method = (
                 ("optionalStop", "set_optional_stop")
                 if action == "program.optional"
@@ -1011,6 +1288,15 @@ class Controller:
                     )
                     index = joints[0]
                 limit = config.joint_limits.get(index)
+            selected = axis
+            if explicit_joint and config.z_first:
+                selected = next(
+                    (a for a, joints in config.joint_map.items() if joints == [index]), None
+                )
+            if limit and selected in config.jog_targets:
+                limit = min(limit, config.jog_targets[selected])
+                if not world or self._manual_pending:
+                    limit = min(limit, 0.5)
             self._error_context["limit"] = limit
             self._require(limit is not None and limit > 0, "INI 缺少所选轴或 joint 的最大速度")
             velocity = self._number(payload.get("velocity"), "点动速度 (机床单位/秒)", 0, limit)
@@ -1156,6 +1442,7 @@ class Controller:
                 )
             ]
         if action == "machine.override-limits":
+            self._require(not config.z_first, "烛龙五轴配置禁止覆盖限位")
             self._guard("idle")
             self._require(
                 any(
@@ -1207,6 +1494,10 @@ class Controller:
             )
             self._require(len(path.encode("utf-8")) <= 254, "程序路径过长")
             path = confined_path(path)
+            self._require(
+                not os.path.realpath(path).endswith("/3dlist/01 Orbit 50/Orbit50-XYZBC.gcode"),
+                "请从模型库的 Orbit 50 专用入口确认演示",
+            )
             if action == "file.save":
                 atomic_write(path, payload.get("text"))
             self._require(os.path.isfile(path), "程序文件不存在")
@@ -1253,6 +1544,8 @@ class Controller:
 
     def stop_jog(self):
         """Cancel unsent starts and stop every jog owned by this controller."""
+        if self._orbit_active():
+            self._steps.clear()
         had_pending = bool(
             self._steps and self._action in ("jog.start", "machine.jog-plus", "machine.jog-minus")
         )
@@ -1311,6 +1604,7 @@ class Controller:
                 or (s["estop"] and not s["powered"] and s["taskState"] == "estop")
             )
             and home_all_ready
+            and not (self._config.orbit_fixture and _orbit.tool_reason(s))
             and not (self._config.z_first and (s["estop"] or not self._switches_clear()))
             and not s["limitOverride"]
             and s["spindleDirection"] == 0
@@ -1347,7 +1641,7 @@ class Controller:
             and free,
             "program.resume": ready and s["mode"] == "auto" and s["paused"] and free,
             "program.optional": connected and free,
-            "program.block-delete": connected and free,
+            "program.block-delete": self._can_set_block_delete(),
             "machine.mode": idle and free,
             "motion.mode": idle and free,
             "mode.joint": idle and free,
@@ -1382,6 +1676,7 @@ class Controller:
             "spindle.decrease": idle and bool(s["spindleDirection"]) and free,
             "spindle.brake": idle and not s["spindleDirection"] and free,
             "machine.override-limits": idle
+            and not self._config.z_first
             and free
             and bool(
                 self._stat
@@ -1431,6 +1726,13 @@ class Controller:
             clear = connected and self._jog_setup_clear()
             caps["machine.power"] = caps["machine.power"] and (s["powered"] or clear)
             caps["jog.start"] = idle and free and clear
+        if self._limit:
+            for key in caps:
+                if key not in ("machine.estop", "jog.stop", "program.stop", "spindle.stop"):
+                    caps[key] = False
+            caps["machine.power"] = connected and s["powered"]
+            fault = self._limit_info()
+            caps["program.resume"] = bool(fault and fault["canResume"])
         return caps
 
 

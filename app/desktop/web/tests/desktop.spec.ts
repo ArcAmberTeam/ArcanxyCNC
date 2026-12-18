@@ -14,10 +14,11 @@ test('sandboxed desktop bridge sends real framed requests and stops on release a
   let powered = false
   let estop = false
   let externalEstop = false
+  let limitFault: Record<string, unknown> | null = null
   let commandState = 'idle'
   const snapshot = () => ({
     connected: true, axes: ['X', 'Y', 'Z'], motionMode: 'world', powered, estop,
-    linearUnits: 1, angularUnits: 1, commandState,
+    linearUnits: 1, angularUnits: 1, commandState, limitFault,
     capabilities: { 'jog.start': powered && !jogging, 'machine.power-and-home': !estop && !jogging, 'machine.estop': true },
     axisLimits: Object.fromEntries(['X', 'Y', 'Z'].map(name => [name, { maxVelocity: 10 }])),
   })
@@ -136,6 +137,19 @@ test('sandboxed desktop bridge sends real framed requests and stops on release a
       { action: 'machine.estop', payload: { enabled: false } },
       { action: 'machine.estop', payload: { enabled: false } },
     ])
+    const id = 'b'.repeat(32)
+    const warning = page.getByRole('dialog', { name: '故障' })
+    limitFault = { id, context: 'idle', contacts: ['Y+'], active: true, acknowledged: false,
+      canResume: false, canRetreat: false, recovering: false, plan: null }
+    await expect(warning).toContainText('请检查 Y 轴是否触碰限位')
+    await warning.getByRole('button', { name: '确认', exact: true }).click()
+    await expect.poll(() => commands.at(-1)).toEqual({ action: 'limit.acknowledge', payload: { id } })
+    limitFault = { ...limitFault, id: 'a'.repeat(32), context: 'program', contacts: ['Z-'] }
+    await expect(warning.getByRole('button', { name: '确认并继续加工' })).toBeDisabled()
+    await warning.getByRole('button', { name: '中止' }).click()
+    await expect.poll(() => commands.at(-1)?.action).toBe('program.stop')
+    limitFault = null
+    await expect(warning).toBeHidden()
     expect(powered).toBe(false)
     expect(commands.some(item => ['machine.power', 'machine.home-all', 'motion.mode'].includes(item.action))).toBe(false)
   } finally {

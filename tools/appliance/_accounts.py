@@ -123,6 +123,28 @@ def create_user(name, home, allowed_groups):
     return validate_user(name, home, allowed_groups)
 
 
+def model_library_entry():
+    # Only create the fixed entry under a trusted parent. Never follow the
+    # operator-controlled destination or populate programs before migration.
+    target = "/var/lib/betterlinuxcnc/programs/3dlist"
+    parent = os.open("/", DIRECTORY_FLAGS)
+    try:
+        for component in ("usr", "lib", "betterlinuxcnc"):
+            child = os.open(component, DIRECTORY_FLAGS, dir_fd=parent)
+            os.close(parent)
+            parent = child
+            info = os.fstat(parent)
+            if info.st_uid != 0 or info.st_mode & 0o022:
+                raise ValueError("Untrusted model library parent")
+        try:
+            os.symlink(target, "3dlist", dir_fd=parent)
+        except FileExistsError:
+            if os.readlink("3dlist", dir_fd=parent) != target:
+                raise ValueError("Unexpected model library destination") from None
+    finally:
+        os.close(parent)
+
+
 def provision():
     if os.geteuid() != 0:
         raise ValueError("Account provisioning requires root")
@@ -176,6 +198,7 @@ def provision():
     directory(ADMIN_HOME, ADMIN, ADMIN, 0o700)
     for child in ("programs", "inbox", "machine"):
         directory(f"/var/lib/betterlinuxcnc/{child}", OPERATOR, OPERATOR, 0o700)
+    model_library_entry()
     directory("/var/cache/betterlinuxcnc/user", OPERATOR, OPERATOR, 0o700)
     directory("/var/log/betterlinuxcnc/launcher", OPERATOR, "cnc-logs", 0o2750)
     directory("/var/cache/betterlinuxcnc/update", mode=0o700)

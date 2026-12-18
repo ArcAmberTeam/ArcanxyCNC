@@ -14,6 +14,10 @@
     "package": "electron-builder --dir --linux --x64"
   },
   "dependencies": {
+    "three": "0.185.1",
+    "saxes": "6.0.0",
+    "occt-import-js": "0.0.23",
+    "fflate": "0.8.3",
     "@lucide/vue": "1.73.0",
     "@vueuse/core": "15.0.0",
     "@xterm/addon-fit": "0.11.0",
@@ -28,6 +32,7 @@
     "json-dup-key-validator": "1.0.3"
   },
   "devDependencies": {
+    "@types/three": "0.185.4",
     "@tailwindcss/vite": "4.3.5",
     "@vitejs/plugin-vue": "6.0.10",
     "tailwindcss": "4.3.5",
@@ -58,6 +63,11 @@
       "SHADCN-LICENSE",
       "shadcn-source.json"
     ],
+    "extraResources": [{
+      "from": "../../../3dlist/01 Orbit 50",
+      "to": "3dlist/01 Orbit 50",
+      "filter": ["Orbit50.step", "Orbit50.stl", "cover.png", "Orbit50-XYZBC.gcode"]
+    }],
     "extraFiles": [{ "from": "../LICENSE", "to": "LICENSE" }],
     "linux": {
       "target": "dir",

@@ -53,6 +53,7 @@ def offline(message):
         "optionalStop": None,
         "blockDelete": None,
         "limitOverride": None,
+        "limitFault": None,
         "file": "",
         "currentLine": 0,
         "tool": None,

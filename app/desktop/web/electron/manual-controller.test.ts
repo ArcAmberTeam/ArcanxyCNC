@@ -180,6 +180,43 @@ test('changing the motion mode or joint mapping stops the existing jog', async (
   }
 })
 
+test('block delete requires fresh idle feedback and explicit values, with no automatic retry', async () => {
+  const { controller, peer, advance } = await setup()
+  assert.equal(controller.state.blockDelete, null)
+  await assert.rejects(controller.setBlockDelete(false))
+  Object.assign(peer.snapshot, { blockDelete: true, busy: true, paused: false })
+  Object.assign(peer.snapshot.capabilities, { 'program.block-delete': true })
+  await controller.poll()
+  await assert.rejects(controller.setBlockDelete(false))
+  Object.assign(peer.snapshot, { busy: false, paused: true })
+  await controller.poll()
+  await assert.rejects(controller.setBlockDelete(false))
+  Object.assign(peer.snapshot, { paused: false })
+  await controller.poll()
+  await assert.rejects(controller.setBlockDelete('false'))
+  await assert.rejects(controller.setBlockDelete(true))
+  peer.snapshot.commandState = 'sent'
+  const pending = controller.setBlockDelete(false)
+  await assert.rejects(controller.setBlockDelete(false), /等待/)
+  await controller.poll()
+  assert.equal(controller.state.blockDelete, true)
+  Object.assign(peer.snapshot, { blockDelete: false, commandState: 'completed' })
+  await controller.poll()
+  await pending
+  assert.equal(controller.state.blockDelete, false)
+  peer.snapshot.commandState = 'sent'
+  const stale = assert.rejects(controller.setBlockDelete(true), /过期/)
+  await controller.poll()
+  advance(501)
+  controller.watchdog()
+  await stale
+  assert.equal(controller.state.blockDelete, null)
+  assert.equal(controller.state.canSetBlockDelete, false)
+  await controller.poll()
+  assert.deepEqual(peer.requests.filter(x => x.method === 'command.execute').map(x => x.params),
+    [false, true].map(enabled => ({ action: 'program.block-delete', payload: { enabled } })))
+})
+
 test('power control requires explicit fresh input and does not reset estop or home', async () => {
   const { controller, peer, advance } = await setup()
   peer.snapshot.powered = false
@@ -255,6 +292,56 @@ test('lost command acknowledgement is never replayed after reconnect', async () 
   assert.equal(peer.requests.at(-1)?.params.jog_lease, false)
 })
 
+test('fixture homing and Orbit motion require independent reviews of the same configuration', async () => {
+  const { controller, peer } = await setup()
+  const point = [0, 0, 0]
+  const fixture = { id: 'plastic-x180-y125-z-15-v1', bc: [0, 0] }
+  const verify = async () => {}
+  const commands = () => peer.requests.filter(x => x.method === 'command.execute').map(x => x.params)
+  Object.assign(peer.snapshot, { actualPosition: Array(9).fill(0), orbitDemoFixture: true })
+  Object.assign(peer.snapshot.capabilities, { 'machine.power-and-home': true })
+  await controller.poll()
+  await assert.rejects(controller.homeAll(false, verify))
+  await assert.rejects(controller.homeAll(true, async () => { throw new Error('changed') }))
+  await assert.rejects(controller.startDemo(verify, point, true, fixture))
+  assert.deepEqual(commands(), [])
+  await controller.homeAll(true, verify)
+  Object.assign(peer.snapshot.capabilities, { 'program.orbit-demo': true })
+  await controller.poll()
+  await assert.rejects(controller.homeAll(true, verify))
+  await assert.rejects(controller.startDemo(verify, point, true))
+  await assert.rejects(controller.startDemo(verify, point, true, { ...fixture, id: 'other' }))
+  await assert.rejects(controller.startDemo(verify, point, true, { ...fixture, bc: [0, 0.001] }))
+  await assert.rejects(controller.startDemo(async () => {
+    Object.assign(peer.snapshot, { orbitDemoFixture: false })
+    await controller.poll()
+  }, point, true, fixture))
+  await assert.rejects(controller.startDemo(verify, point, true, fixture))
+  assert.deepEqual(commands(), [{ action: 'machine.power-and-home', payload: { clearanceConfirmed: true } }])
+  Object.assign(peer.snapshot, { orbitDemoFixture: true })
+  await controller.poll()
+  await controller.startDemo(verify, point, true, fixture)
+  assert.deepEqual(commands().slice(1), [{
+    action: 'program.orbit-demo', payload: { clearanceConfirmed: true, parkedXYZ: point, fixture: fixture.id },
+  }])
+})
+
+test('fixture homing is cancelled if the screen loses focus or feedback expires during model verification', async () => {
+  for (const reason of ['stale', 'blur', 'estop', 'configuration']) {
+    const { controller, peer, advance, blur } = await setup()
+    Object.assign(peer.snapshot, { orbitDemoFixture: true })
+    Object.assign(peer.snapshot.capabilities, { 'machine.power-and-home': true })
+    await controller.poll()
+    await assert.rejects(controller.homeAll(true, async () => {
+      if (reason === 'stale') { advance(501); controller.heartbeat() }
+      if (reason === 'blur') blur()
+      if (reason === 'estop') { peer.snapshot.estop = true; await controller.poll() }
+      if (reason === 'configuration') { Object.assign(peer.snapshot, { orbitDemoFixture: false }); await controller.poll() }
+    }))
+    assert.equal(peer.requests.some(x => x.method === 'command.execute'), false)
+  }
+})
+
 test('missing controller socket clears after a successful status read', async () => {
   const { controller, peer, advance } = await setup()
   peer.close()
@@ -325,6 +412,25 @@ test('closing the window releases the connection and never reconnects', async ()
   await controller.poll()
   assert.equal(peer.connected, false)
   assert.equal(peer.requests.length, count)
+})
+
+test('only a wrapped C readout folds turns after applying work offsets', async () => {
+  const { controller, peer } = await setup()
+  const actualPosition = [0, 0, 0, 0, -30, -365, 0, 0, 0]
+  Object.assign(peer.snapshot, {
+    g5xIndex: 1, rotationXY: 0, actualPosition,
+    g5xOffset: [0, 0, 0, 0, 0, 5, 0, 0, 0],
+    toolOffset: Array(9).fill(0), g92Offset: Array(9).fill(0),
+  })
+  await controller.poll()
+  assert.equal(controller.state.readings!.position.C, -370)
+  Object.assign(peer.snapshot.axisLimits.C, { wrappedRotary: true })
+  for (const [raw, displayed] of [[-365, 350], [725, 0], [765, 40]]) {
+    actualPosition[5] = raw
+    await controller.poll()
+    assert.equal(controller.state.readings!.position.C, displayed)
+    assert.equal(controller.state.readings!.position.B, -30)
+  }
 })
 
 test('overview uses rotated work coordinates and sends explicit bounded settings only with fresh feedback', async () => {
@@ -423,4 +529,95 @@ test('the confirmed five-axis cycle starts only an already homed program after r
   assert.equal(peer.requests.filter(item => item.method === 'command.execute').length, 0)
   await controller.startCycle('part.ngc')
   assert.deepEqual(peer.requests.at(-1)?.params, { action: 'program.run-homed', payload: { file: 'part.ngc' } })
+})
+
+test('limit decisions are bound to the current fault and cannot energize a stopped machine', async () => {
+  const { controller, peer, advance } = await setup()
+  const id = 'f'.repeat(32)
+  const fault = { id, contacts: ['Y+'], active: true, context: 'idle', acknowledged: false,
+    canRetreat: false, canResume: false, recovering: false, plan: null }
+  Object.assign(peer.snapshot, { limitFault: fault, powered: false, estop: true })
+  await controller.poll()
+  assert.equal(controller.state.canJog, false)
+  await assert.rejects(controller.handleLimit(id, 'retreat'))
+  await assert.rejects(controller.handleLimit(id, 'resume'))
+  await assert.rejects(controller.handleLimit('stale', 'acknowledge'))
+  await controller.handleLimit(id, 'acknowledge')
+  fault.context = 'program'
+  await controller.poll()
+  await assert.rejects(controller.handleLimit(id, 'resume'))
+  await controller.handleLimit(id, 'abort')
+  advance(600)
+  controller.watchdog()
+  await assert.rejects(controller.handleLimit(id, 'abort'))
+  assert.deepEqual(peer.requests.filter(item => item.method === 'command.execute').map(item => item.params), [
+    { action: 'limit.acknowledge', payload: { id } },
+    { action: 'program.stop', payload: { limitId: id } },
+  ])
+})
+
+test('model machining waits for the exact open receipt and rechecks the local revision', async () => {
+  const { controller, peer } = await setup()
+  const file = '/programs/3dlist/fixture/part.nc'
+  Object.assign(peer.snapshot, { file: 'old.nc', commandState: 'sent' })
+  Object.assign(peer.snapshot.capabilities, { 'file.open': true, 'program.home-and-run': true })
+  await controller.poll()
+  let checks = 0
+  const resolve = async () => { checks++; return file }
+  await assert.rejects(controller.startModel(resolve, false))
+  const start = controller.startModel(resolve, true)
+  await new Promise(done => setImmediate(done))
+  assert.deepEqual(peer.requests.at(-1)?.params, { action: 'file.open', payload: { path: file } })
+  await assert.rejects(controller.startModel(resolve, true))
+  Object.assign(peer.snapshot, { file, commandState: 'completed' })
+  await controller.poll()
+  await start
+  assert.equal(checks, 2)
+  assert.deepEqual(peer.requests.at(-1)?.params, { action: 'program.home-and-run', payload: { file } })
+})
+
+test('different, stale, cancelled or replaced model loads never start a cycle', async () => {
+  for (const scenario of ['wrong', 'stale', 'cancel', 'changed', 'unknown']) {
+    const { controller, peer, advance } = await setup()
+    Object.assign(peer.snapshot, { file: 'part.ngc', commandState: 'sent' })
+    Object.assign(peer.snapshot.capabilities, { 'file.open': true, 'program.run-homed': true })
+    await controller.poll()
+    let calls = 0
+    const result = assert.rejects(controller.startModel(async () => {
+      if (++calls === 2 && scenario === 'changed') throw new Error('changed')
+      return 'part.ngc'
+    }, true))
+    await new Promise(done => setImmediate(done))
+    if (scenario === 'cancel') await controller.stop()
+    if (scenario === 'stale') advance(600)
+    Object.assign(peer.snapshot, { file: scenario === 'wrong' ? 'wrong' : 'part.ngc',
+      commandState: scenario === 'unknown' ? 'unknown' : 'completed' })
+    await controller.poll()
+    await result
+    assert.deepEqual(peer.requests.filter(x => x.method === 'command.execute').map(x => x.params.action), ['file.open'])
+  }
+})
+
+test('Orbit needs a fresh confirmed position and renews only its own foreground lease', async () => {
+  const { controller, peer, blur } = await setup()
+  const point = [1, 2, 3]
+  Object.assign(peer.snapshot, { actualPosition: [...point, 0, 0, 0, 0, 0, 0] })
+  Object.assign(peer.snapshot.capabilities, { 'program.orbit-demo': true })
+  await controller.poll()
+  const verify = async () => {}
+  await assert.rejects(controller.startDemo(verify, point, false))
+  await assert.rejects(controller.startDemo(verify, [1, 2, 4], true))
+  await assert.rejects(controller.startDemo(async () => { throw new Error('different') }, point, true))
+  Object.assign(peer.snapshot, { orbitDemoActive: true })
+  await controller.startDemo(verify, point, true)
+  assert.deepEqual(peer.requests.filter(x => x.method === 'command.execute').map(x => x.params), [
+    { action: 'program.orbit-demo', payload: { clearanceConfirmed: true, parkedXYZ: point } },
+  ])
+  await controller.poll()
+  assert.equal(peer.requests.at(-1)?.params.jog_lease, true)
+  blur()
+  controller.watchdog()
+  await controller.poll()
+  assert.ok(peer.requests.some(x => x.params.action === 'program.stop'))
+  assert.equal(peer.requests.at(-1)?.params.jog_lease, false)
 })
