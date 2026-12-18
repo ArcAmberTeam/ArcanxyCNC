@@ -334,7 +334,27 @@ fn orbit_fixture_requires_reviewed_envelope_and_retains_inhibit_until_ready() {
     plan["z_search_mm_s"] = json!(11);
     set_plan(&mut s, &plan);
     assert!(s.render(5).is_err());
+    plan["z_search_mm_s"] = json!(3.5);
+    set_plan(&mut s, &plan);
+    assert!(s.render(5).is_err());
+    s.change(5, changes(&[("Z.maxFeed", "300")])).unwrap();
+    let slow = s.render(5).unwrap();
+    assert!(slow.hal.contains("setp joint.2.orbit-50-fixture true\n"));
+    for (section, key, value) in [
+        ("JOINT_2", "HOME_SEARCH_VEL", "3.5"),
+        ("JOINT_2", "HOME_LATCH_VEL", "0.5"),
+        ("JOINT_2", "MAX_VELOCITY", "5"),
+        ("AXIS_Z", "MAX_VELOCITY", "5"),
+    ] {
+        assert_eq!(crate::ini::get(&slow.ini, section, key), Some(value));
+    }
+    plan["z_search_mm_s"] = json!(4);
+    set_plan(&mut s, &plan);
+    assert!(s.render(5).is_err());
     plan["z_search_mm_s"] = json!(10);
+    set_plan(&mut s, &plan);
+    assert!(s.render(5).is_err());
+    s.change(5, changes(&[("Z.maxFeed", "600")])).unwrap();
     plan["orbit_50_fixture"] = json!("unknown");
     set_plan(&mut s, &plan);
     assert!(s.render(5).is_err());

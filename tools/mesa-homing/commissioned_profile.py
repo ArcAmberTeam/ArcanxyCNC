@@ -32,12 +32,14 @@ def prepare_profile(module_work, vendor):
     old = "fabs(H[joint_num].home_search_vel) <= (joint_num == 2 ? 5.0 : 15.0)"
     source = _replace_once(source, old, """(joint_num == 2 && all_joints == 5 &&
                           *joint_home_data->jhd[2].orbit_fixture)
-                        ? (H[2].home_search_vel == 10.0 && H[2].home_latch_vel == 0.5 &&
+                        ? (((H[2].home_search_vel == 3.5 && joint->vel_limit == 5.0) ||
+                            (H[2].home_search_vel == 10.0 && joint->vel_limit == 10.0)) &&
+                           H[2].home_latch_vel == 0.5 &&
                            H[2].home_offset == 5.0 && H[2].home_sequence == 1 &&
                            H[2].home_final_vel == 2.0 && H[2].home_backoff_vel == 2.0 &&
                            H[0].home_sequence == 2 && H[1].home_sequence == 2 &&
                            H[0].home_search_vel == -10.0 && H[1].home_search_vel == -10.0 &&
-                           joint->vel_limit == 10.0 && joint->acc_limit == 500.0 &&
+                           joint->acc_limit == 500.0 &&
                            joint->min_pos_limit == -40.0 && joint->max_pos_limit == 0.0)
                         : """ + old)
     # prepare.py inlines homing.c. Compile and exercise exactly the same source.

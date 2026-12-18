@@ -131,7 +131,10 @@ def build(root, output, integration_tests):
                 for axis in range(3):
                     for scenario in scenarios:
                         subprocess.run([str(harness), scenario, str(axis), *profile], check=True, timeout=15)
-        orbit_cases = ("normal", "disabled", "overspeed", "accel", "latch", "opposite", "cancel")
+        orbit_cases = (
+            "normal", "slow", "mismatched-cap", "mismatched-search",
+            "disabled", "overspeed", "accel", "latch", "opposite", "cancel",
+        )
         run(
             "cc", "-std=gnu11", "-DULAPI", "-DEXPORT_SYMBOL(x)=", "-Wall", "-Wextra",
             f"-I{headers}", f"-I{staged_vendor / 'homing/upstream'}",
