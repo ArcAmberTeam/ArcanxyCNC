@@ -105,7 +105,7 @@ pub(crate) fn fields(name: &str, installed: bool) -> Vec<Hint> {
                 ),
                 hint(
                     "orbit_50_fixture",
-                    "仅限已验收假刀工装 · 回零后依次 X180 Y125 Z-15 再转位",
+                    "仅限已验收假刀工装 · Z 首寻/上限 3.5/5 或 10/10 mm/s · X180 Y125 Z-15 后转位",
                     r#""plastic-x180-y125-z-15-v1""#,
                 ),
                 hint("z_search_mm_s", "Z 向上寻零调试速度 · mm/s", "1"),

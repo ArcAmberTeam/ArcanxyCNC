@@ -812,8 +812,12 @@ class StagedHomingTests(unittest.TestCase):
                 values[section, "MAX_VELOCITY"] = "10" if j == 2 else "15"
         return vendor, payload
 
-    def fixture_homed(self):
+    def fixture_homed(self, *, slow_z=False):
         vendor, payload = self.fixture_vendor()
+        if slow_z:
+            vendor.ini_values["JOINT_2", "HOME_SEARCH_VEL"] = "3.5"
+            for section in ("JOINT_2", "AXIS_Z"):
+                vendor.ini_values[section, "MAX_VELOCITY"] = "5"
         vendor, controller = self.pending(vendor)
         self.assertTrue(controller.dispatch("machine.manual-home-confirm", {"confirmed": True}))
         vendor.confirm()
@@ -827,7 +831,12 @@ class StagedHomingTests(unittest.TestCase):
         return vendor, controller, payload
 
     def test_fixture_orders_xyz_before_rotation_and_never_starts_spindle(self):
-        vendor, controller, payload = self.fixture_homed()
+        for slow_z in (True, False):
+            with self.subTest(slow_z=slow_z):
+                self.check_fixture_path(slow_z)
+
+    def check_fixture_path(self, slow_z):
+        vendor, controller, payload = self.fixture_homed(slow_z=slow_z)
         self.assertTrue(controller.dispatch("program.orbit-demo", payload))
         s = vendor.status
         axes = []
@@ -940,6 +949,7 @@ class StagedHomingTests(unittest.TestCase):
         for section, field, value in (
             ("BETTERCNC_HOMING", "ORBIT_50_FIXTURE", None),
             ("BETTERCNC_HOMING", "ORBIT_50_FIXTURE", "other"),
+            ("JOINT_2", "HOME_SEARCH_VEL", "3.5"),
             ("AXIS_Z", "MAX_VELOCITY", "5"),
             ("JOINT_2", "MAX_VELOCITY", "5"),
             ("JOINT_2", "MAX_ACCELERATION", "100"),

@@ -35,11 +35,13 @@ int main(int argc, char **argv)
     z->flag = EMCMOT_JOINT_ACTIVE_BIT;
     z->min_pos_limit = -40;
     z->max_pos_limit = 0;
-    z->vel_limit = 10;
+    int slow = !strcmp(mode, "slow");
+    double search = slow || !strcmp(mode, "mismatched-cap") ? 3.5 : 10;
+    z->vel_limit = slow || !strcmp(mode, "mismatched-search") ? 5 : 10;
     z->acc_limit = z->free_tp.max_acc = !strcmp(mode, "accel") ? 100 : 500;
     double physical = -12;
     z->pos_cmd = z->pos_fb = z->free_tp.curr_pos = physical;
-    set_joint_homing_params(2, 5, 0, 2, !strcmp(mode, "overspeed") ? 11 : 10,
+    set_joint_homing_params(2, 5, 0, 2, !strcmp(mode, "overspeed") ? 11 : search,
                             !strcmp(mode, "latch") ? 4 : 0.5, HOME_IGNORE_LIMITS, 1, 1);
     do_home_joint(2);
     int touches = 0, previous = 0, ticks, delay[5] = {0};
@@ -52,7 +54,8 @@ int main(int argc, char **argv)
             touches++;
         }
         previous = sw;
-        *home_inputs[2] = z->on_pos_limit = sw;
+        z->on_pos_limit = sw;
+        *home_inputs[2] = sw;
         if (!strcmp(mode, "opposite") && ticks == 500) z->on_neg_limit = 1;
         if (!strcmp(mode, "cancel") && ticks == 500) do_cancel_homing(2);
         read_homing_in_pins(5);
@@ -70,9 +73,9 @@ int main(int argc, char **argv)
         if (ticks > 4 && get_home_is_idle(2) && !z->free_tp.active) break;
     }
     assert(ticks < 90000);
-    if (!strcmp(mode, "normal")) {
+    if (!strcmp(mode, "normal") || slow) {
         assert(get_homed(2) && touches == 2);
-        assert(fabs(first - 10) < 1e-6 && fabs(second - 0.5) < 1e-6);
+        assert(fabs(first - search) < 1e-6 && fabs(second - 0.5) < 1e-6);
         assert(overrun < 0.5 && fabs(retreat - 5) < 0.01);
         assert(fabs(z->pos_fb) < 0.005 && fabs(physical + 5) < 0.01);
     } else {

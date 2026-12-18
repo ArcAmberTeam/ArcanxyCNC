@@ -214,16 +214,15 @@ impl ZFirst {
         text.push_str(
             "\n[EMCMOT]\nEMCMOT = motmod\nHOMEMOD = zhulong_homing\nSERVO_PERIOD = 1000000\n",
         );
-        // Only this reviewed fixture has a matched 10 mm/s first search.
-        // The normal profile, latch, final approach and stopping budget stay unchanged.
+        // Match the existing Z search and velocity cap without raising either on activation.
         if let Some(fixture) = &self.orbit_50_fixture {
             require(
                 fixture == "plastic-x180-y125-z-15-v1"
                     && ini::get(text, SECTION, "MANUAL_HOMING") == Some("BC")
                     && wrapped_c(text, 'C')
                     && self.xy_search_mm_s == 10.0
-                    && self.z_search_mm_s == 10.0,
-                "Orbit 50 需要已核实的假刀方案、手动 BC、连续 C 轴和 XYZ 首次寻零 10 mm/s",
+                    && matches!(self.z_search_mm_s, 3.5 | 10.0),
+                "Orbit 50 需要已核实的假刀方案、手动 BC、连续 C 轴、XY 首寻 10 及 Z 首寻 3.5 或 10 mm/s",
             )?;
             *text = ini::set(text, SECTION, "ORBIT_50_FIXTURE", fixture)?;
         } else {
@@ -265,7 +264,12 @@ impl ZFirst {
                 let (span, low, high, max_speed) = [
                     (210.0, 0.0, 200.0, 15.0),
                     (250.0, 0.0, 240.0, 15.0),
-                    (50.0, -40.0, 0.0, 10.0),
+                    (
+                        50.0,
+                        -40.0,
+                        0.0,
+                        if self.z_search_mm_s == 3.5 { 5.0 } else { 10.0 },
+                    ),
                 ][index];
                 require(
                     (travel, min, max, acceleration) == (span, low, high, 500.0)

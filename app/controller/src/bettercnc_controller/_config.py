@@ -344,12 +344,12 @@ class Configuration:
                     return f"回零未配置：{axis} 轴行程、速度、顺序或退开量不符"
                 limits = (10 - travel, 0) if z else (0, travel - 10)
                 if self.orbit_fixture:
-                    maximum = 10 if z else 15
+                    maximum = self.joint_limits[joint]
+                    pairs = ((3.5, 5), (10, 10)) if z else ((10, 15),)
                     if (
-                        speed != 10
+                        (speed, maximum) not in pairs
                         or accel != 500
                         or travel != (210, 250, 50)[joint]
-                        or self.joint_limits[joint] != maximum
                         or self.axis_limits[axis]["maxVelocity"] != maximum
                         or self.number(coord, "MAX_ACCELERATION") != 500
                     ):
