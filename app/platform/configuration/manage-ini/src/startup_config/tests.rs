@@ -175,7 +175,7 @@ fn z_first_plan_is_inhibited_and_keeps_both_limits_per_joint() {
     assert!(result.hal.contains("num_encoders=0"));
     assert!(result.hal.contains("motion.homing-inhibit true"));
     assert!(!result.hal.contains(".enable"));
-    for (channel, pin) in [20, 23, 21, 24, 22, 31].iter().enumerate() {
+    for (channel, pin) in [20, 23, 21, 24, 31, 22].iter().enumerate() {
         assert!(result
             .hal
             .contains(&format!("gpio.{pin:03}.in => debounce.0.{channel}.in")));
@@ -508,14 +508,45 @@ fn external_fault_requires_a_separate_reset_and_has_one_enable_writer() {
 }
 
 #[test]
-fn limit_map_defaults_match_legacy_and_edits_keep_the_home_side() {
+fn new_z_wiring_keeps_positive_homing_and_preserves_legacy_maps() {
     let mut s = with_mesa();
     let original = s.render(5).unwrap();
     let mut doc = serde_json::to_value(&s.mesa).unwrap();
+    assert!(original
+        .hal
+        .contains("z-neg-raw hm2_7i92.0.gpio.031.in => debounce.0.4.in"));
+    assert!(original
+        .hal
+        .contains("z-pos-raw hm2_7i92.0.gpio.022.in => debounce.0.5.in"));
+    assert!(original
+        .hal
+        .contains("z-pos-limit debounce.0.5.out => joint.2.pos-lim-sw-in joint.2.home-sw-in"));
+    assert!(original.ini.contains("SWITCH_INPUTS_VERIFIED = NO"));
+
+    // An upgrade must not reinterpret a previously commissioned machine's wiring.
+    doc["limit_inputs"]["z_neg"] = json!(22);
+    doc["limit_inputs"]["z_pos"] = json!(31);
+    s.mesa = serde_json::from_value(doc.clone()).unwrap();
+    let prior = s.render(5).unwrap();
+    assert!(prior
+        .hal
+        .contains("z-neg-raw hm2_7i92.0.gpio.022.in => debounce.0.4.in"));
+    assert!(prior
+        .hal
+        .contains("z-pos-raw hm2_7i92.0.gpio.031.in => debounce.0.5.in"));
+    assert_eq!(original.ini, prior.ini);
     let mut legacy = doc.clone();
     legacy.as_object_mut().unwrap().remove("limit_inputs");
     s.mesa = serde_json::from_value(legacy.clone()).unwrap();
-    assert_eq!(original.hal, s.render(5).unwrap().hal);
+    assert_eq!(prior.hal, s.render(5).unwrap().hal);
+}
+
+#[test]
+fn limit_map_edits_keep_the_home_side_and_reject_conflicts() {
+    let mut s = with_mesa();
+    let mut doc = serde_json::to_value(&s.mesa).unwrap();
+    let mut legacy = doc.clone();
+    legacy.as_object_mut().unwrap().remove("limit_inputs");
     doc["limit_inputs"]["z_pos"] = json!(33);
     s.mesa = serde_json::from_value(doc.clone()).unwrap();
     let edited = s.render(5).unwrap();
@@ -525,7 +556,7 @@ fn limit_map_defaults_match_legacy_and_edits_keep_the_home_side() {
     assert!(edited
         .hal
         .contains("joint.2.pos-lim-sw-in joint.2.home-sw-in"));
-    assert!(!edited.hal.contains("gpio.031"));
+    assert!(!edited.hal.contains("gpio.022"));
     assert!(edited.ini.contains("SWITCH_INPUTS_VERIFIED = NO"));
     assert!(s
         .document(
@@ -538,7 +569,7 @@ fn limit_map_defaults_match_legacy_and_edits_keep_the_home_side() {
         )
         .is_err());
     assert!(s.render(5).unwrap().hal.contains("gpio.033"));
-    for value in [19, 20, 22, 34] {
+    for value in [19, 20, 31, 34] {
         doc["limit_inputs"]["z_pos"] = json!(value);
         let mut invalid = defaults();
         invalid.mesa = serde_json::from_value(doc.clone()).unwrap();
