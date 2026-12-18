@@ -763,6 +763,21 @@ class Controller:
         self._require(not self._steps and not self._jogs, "上一条命令尚未完成")
         self._require(not self._cam_job or self._cam_job["state"] not in ACTIVE, "已有 CAM 作业")
 
+    def _can_set_block_delete(self):
+        s = self._snapshot
+        return (
+            s["connected"]
+            and not self._steps
+            and not self._jogs
+            and not self._manual_pending
+            and not self._limit
+            and not s["busy"]
+            and not s["paused"]
+            and s["velocity"] == 0
+            and self._stat.state == self._constant("RCS_DONE")
+            and not (self._cam_job and self._cam_job["state"] in ACTIVE)
+        )
+
     def _homing_setup(self, clearance_confirmed, *, power_on, reset_estop=False):
         if self._config and self._config.orbit_fixture:
             reason = _orbit.tool_reason(self._snapshot)
@@ -1157,6 +1172,8 @@ class Controller:
                 )
             ]
         if action in ("program.optional", "program.block-delete"):
+            if action == "program.block-delete":
+                self._require(self._can_set_block_delete(), "请在机床空闲时更改程序段跳过")
             key, method = (
                 ("optionalStop", "set_optional_stop")
                 if action == "program.optional"
@@ -1620,7 +1637,7 @@ class Controller:
             and free,
             "program.resume": ready and s["mode"] == "auto" and s["paused"] and free,
             "program.optional": connected and free,
-            "program.block-delete": connected and free,
+            "program.block-delete": self._can_set_block_delete(),
             "machine.mode": idle and free,
             "motion.mode": idle and free,
             "mode.joint": idle and free,

@@ -13,6 +13,7 @@ const bridge: ControlBridge = {
   finishManualHome: decision => ipcRenderer.invoke('control:manual-home', decision),
   homeAll: (confirmed, revision) => ipcRenderer.invoke('control:home-all', confirmed, revision),
   setPower: enabled => ipcRenderer.invoke('control:power', enabled),
+  setBlockDelete: enabled => ipcRenderer.invoke('control:block-delete', enabled),
   setFlood: enabled => ipcRenderer.invoke('control:flood', enabled),
   setSpindle: (direction, rpm) => ipcRenderer.invoke('control:spindle', direction, rpm),
   setFeedOverride: ratio => ipcRenderer.invoke('control:feed', ratio),

@@ -135,6 +135,8 @@ export interface ControlState {
   canSetPower: boolean
   powered: boolean | null
   canHomeAll: boolean
+  blockDelete: boolean | null
+  canSetBlockDelete: boolean
   homeReason: string
   manualHomingAxes: readonly JogAxis[]
   canConfirmManualHome: boolean
@@ -160,6 +162,7 @@ export interface ControlState {
 }
 
 export interface ControlBridge {
+  setBlockDelete(enabled: boolean): Promise<void>
   setPower(enabled: boolean): Promise<void>
   homeAll(clearanceConfirmed: true, orbitRevision?: string): Promise<void>
   handleLimit(id: string, decision: LimitDecision): Promise<void>
@@ -183,6 +186,7 @@ export interface ControlBridge {
 
 export function offlineState(reason: string): ControlState {
   return {
+    blockDelete: null, canSetBlockDelete: false,
     serviceConnected: false, connected: false, canJog: false, jogMode: null, canSetPower: false, powered: null, canHomeAll: false, homeReason: reason, canEstop: false, estop: null,
     limitFault: null, commissioningJog: false, manualHomingAxes: [], canConfirmManualHome: false, canCancelManualHome: false,
     orbitDemoActive: false, orbitDemoFixture: false, orbitDemoReady: false, orbitDemoReason: reason, parkedXYZ: null, parkedBC: null, linearUnits: null,

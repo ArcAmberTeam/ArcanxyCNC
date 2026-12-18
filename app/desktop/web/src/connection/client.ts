@@ -53,6 +53,11 @@ export function useControllerConnection() {
     if (!bridge) throw new Error('控制服务未连接')
     await bridge.emergencyStop()
   }
+  async function setBlockDelete(enabled: boolean) {
+    if (!bridge || !state.value.canSetBlockDelete) throw new Error('请在机床空闲时更改程序段跳过')
+    bridge.heartbeat()
+    await bridge.setBlockDelete(enabled)
+  }
   async function resetEmergencyStop(confirmed: true) {
     if (!bridge) throw new Error('控制服务未连接')
     bridge.heartbeat()
@@ -128,5 +133,5 @@ export function useControllerConnection() {
     document.removeEventListener('visibilitychange', hidden)
   })
   return { state: readonly(state), error: readonly(error), start, stop, chooseProgram, startDemo, stopDemo, startModel, startCycle, emergencyStop, resetEmergencyStop,
-    setMachineControl, setSpindle, homeAll, handleLimit, finishManualHome, submittingHome: readonly(submittingHome), axisProfiles: window.cncAxisProfiles }
+    setBlockDelete, setMachineControl, setSpindle, homeAll, handleLimit, finishManualHome, submittingHome: readonly(submittingHome), axisProfiles: window.cncAxisProfiles }
 }

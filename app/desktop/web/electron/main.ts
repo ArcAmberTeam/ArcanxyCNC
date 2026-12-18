@@ -180,6 +180,7 @@ function registerMachineHandlers(models: ModelLibrary) {
     return controller.homeAll(confirmed, revision === undefined ? undefined : () => models.verifyDemo(revision))
   })
   ipcMain.handle('control:power', (event, enabled: unknown) => { authorize(event); return controller.setPower(enabled) })
+  ipcMain.handle('control:block-delete', (event, enabled: unknown) => { authorize(event); return controller.setBlockDelete(enabled) })
   ipcMain.handle('control:flood', (event, enabled: unknown) => { authorize(event); return controller.setFlood(enabled) })
   ipcMain.handle('control:spindle', (event, direction: unknown, rpm?: unknown) => { authorize(event); return controller.setSpindle(direction, rpm) })
   ipcMain.handle('control:feed', (event, ratio: unknown) => { authorize(event); return controller.setFeedOverride(ratio) })

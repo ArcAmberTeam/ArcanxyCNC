@@ -40,6 +40,7 @@ const blocked = computed(() => {
   if (state.estop) return '机床处于急停状态'
   if (state.orbitDemoActive) return fixture.value ? '演示加工中' : '空载演示中'
   if (state.jogging || state.manualHomingAxes?.length) return '请先完成点动或手动回零'
+  if (state.blockDelete) return '已开启程序段跳过，请在设置中关闭后再操作'
   if (fixture.value && !state.canEstop) return '急停控制不可用'
   if (home.value) return state.canHomeAll ? '' : state.homeReason || state.orbitDemoReason || '当前无法回零'
   if (fixture.value && !state.parkedBC) return '请检查 B/C 轴实际位置'

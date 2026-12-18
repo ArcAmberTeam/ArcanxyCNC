@@ -180,6 +180,43 @@ test('changing the motion mode or joint mapping stops the existing jog', async (
   }
 })
 
+test('block delete requires fresh idle feedback and explicit values, with no automatic retry', async () => {
+  const { controller, peer, advance } = await setup()
+  assert.equal(controller.state.blockDelete, null)
+  await assert.rejects(controller.setBlockDelete(false))
+  Object.assign(peer.snapshot, { blockDelete: true, busy: true, paused: false })
+  Object.assign(peer.snapshot.capabilities, { 'program.block-delete': true })
+  await controller.poll()
+  await assert.rejects(controller.setBlockDelete(false))
+  Object.assign(peer.snapshot, { busy: false, paused: true })
+  await controller.poll()
+  await assert.rejects(controller.setBlockDelete(false))
+  Object.assign(peer.snapshot, { paused: false })
+  await controller.poll()
+  await assert.rejects(controller.setBlockDelete('false'))
+  await assert.rejects(controller.setBlockDelete(true))
+  peer.snapshot.commandState = 'sent'
+  const pending = controller.setBlockDelete(false)
+  await assert.rejects(controller.setBlockDelete(false), /等待/)
+  await controller.poll()
+  assert.equal(controller.state.blockDelete, true)
+  Object.assign(peer.snapshot, { blockDelete: false, commandState: 'completed' })
+  await controller.poll()
+  await pending
+  assert.equal(controller.state.blockDelete, false)
+  peer.snapshot.commandState = 'sent'
+  const stale = assert.rejects(controller.setBlockDelete(true), /过期/)
+  await controller.poll()
+  advance(501)
+  controller.watchdog()
+  await stale
+  assert.equal(controller.state.blockDelete, null)
+  assert.equal(controller.state.canSetBlockDelete, false)
+  await controller.poll()
+  assert.deepEqual(peer.requests.filter(x => x.method === 'command.execute').map(x => x.params),
+    [false, true].map(enabled => ({ action: 'program.block-delete', payload: { enabled } })))
+})
+
 test('power control requires explicit fresh input and does not reset estop or home', async () => {
   const { controller, peer, advance } = await setup()
   peer.snapshot.powered = false

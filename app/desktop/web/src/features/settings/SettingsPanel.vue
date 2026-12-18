@@ -6,9 +6,37 @@ import { Card } from '@/components/ui/card'
 import type { AdminSudoBridge, SystemInfo } from '../../../bridge'
 import AdminSudoSettings from './AdminSudoSettings.vue'
 
-const props = defineProps<{ version: string; loadInfo: () => Promise<SystemInfo>; adminSudo?: AdminSudoBridge; terminalEnabled: boolean }>()
+const props = defineProps<{
+  version: string
+  loadInfo: () => Promise<SystemInfo>
+  adminSudo?: AdminSudoBridge
+  terminalEnabled: boolean
+  blockDelete: boolean | null
+  canSetBlockDelete: boolean
+  setBlockDelete: (enabled: boolean) => Promise<void>
+}>()
 const emit = defineEmits<{ 'update:terminalEnabled': [enabled: boolean] }>()
 const forceTouch = defineModel<boolean>('forceTouch', { required: true })
+const changing = ref(false)
+const settingError = ref('')
+const settingStatus = computed(() => {
+  if (changing.value) return '等待机床确认…'
+  if (typeof props.blockDelete !== 'boolean') return '状态未知'
+  return props.blockDelete ? '已开启' : '已关闭'
+})
+
+async function changeBlockDelete(enabled: boolean) {
+  if (changing.value || !props.canSetBlockDelete || props.blockDelete !== !enabled) return
+  changing.value = true
+  settingError.value = ''
+  try {
+    await props.setBlockDelete(enabled)
+  } catch (problem) {
+    const detail = problem instanceof Error ? problem.message : String(problem)
+    settingError.value = detail.replace(/^(?:Error: )?Error invoking remote method '[^']+': (?:Error: )?/, '')
+  } finally { changing.value = false }
+}
+
 const snapshot = ref<SystemInfo | null>(null)
 const loading = ref(false)
 let active = false
@@ -51,8 +79,27 @@ onUnmounted(() => { active = false; if (timer) clearTimeout(timer); document.rem
   <section aria-label="系统设置" class="flex min-h-svh flex-col items-center px-6 pb-8 pt-[12svh]">
     <h1 class="select-none text-[clamp(3rem,14vw,12rem)] font-semibold leading-none tracking-[-0.06em] text-black">ArcnOS</h1>
     <p class="mt-4 text-lg tabular-nums tracking-wide text-black" aria-label="系统版本">{{ version }}</p>
-    <div class="mt-10 w-full max-w-5xl" :aria-busy="loading">
-      <Card as="article" aria-label="系统信息">
+    <div class="mt-10 w-full max-w-5xl">
+      <Card as="section" aria-label="加工设置">
+        <div class="flex items-center justify-between gap-4 py-1">
+          <div>
+            <h2 class="font-medium">程序段跳过 <span class="ml-2 text-sm font-normal text-muted-foreground">Block Delete</span></h2>
+            <p id="block-delete-hint" class="mt-1 text-sm text-muted-foreground">
+              开启后会跳过以 / 开头的程序行，并禁止自动加工和 Orbit 50 演示。关闭后这些行会参与执行。
+            </p>
+            <p v-if="settingError" role="alert" class="mt-1 text-sm text-destructive">{{ settingError }}</p>
+            <p v-else-if="!canSetBlockDelete && !changing" class="mt-1 text-sm text-muted-foreground">
+              {{ typeof blockDelete === 'boolean' ? '请在机床空闲且无待处理任务时更改' : '等待机床反馈' }}
+            </p>
+          </div>
+          <div class="flex shrink-0 items-center gap-3">
+            <span role="status" class="text-sm text-muted-foreground">{{ settingStatus }}</span>
+            <Switch aria-label="程序段跳过" aria-describedby="block-delete-hint" :model-value="blockDelete === true"
+              :disabled="!canSetBlockDelete || changing || typeof blockDelete !== 'boolean'" @update:model-value="changeBlockDelete" />
+          </div>
+        </div>
+      </Card>
+      <Card as="article" aria-label="系统信息" class="mt-6" :aria-busy="loading">
         <dl class="divide-y divide-border/60">
           <div v-for="row in rows" :key="row.label" role="group" :aria-label="row.label" class="flex items-center justify-between gap-6 py-4">
             <dt class="flex shrink-0 items-center gap-3 text-sm text-muted-foreground">

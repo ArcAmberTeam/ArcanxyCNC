@@ -72,6 +72,8 @@ export class ManualController {
   private demoLease = false
   private checkModelLoad?: () => void
   private checkResetFeedback?: () => void
+  private changingBlockDelete = false
+  private checkBlockDelete?: () => void
   private stopping?: Promise<void>
   private polling = false
   private localCommandError = ''
@@ -92,6 +94,7 @@ export class ManualController {
     if (!this.state.orbitDemoActive) this.demoLease = false
     this.checkModelLoad?.()
     this.checkResetFeedback?.()
+    this.checkBlockDelete?.()
     this.publish({ ...this.state })
   }
 
@@ -148,6 +151,10 @@ export class ManualController {
     const parkedBC = bc.length === 2 && bc.every(Number.isFinite) ? bc : null
     this.state = {
       parkedXYZ, parkedBC, linearUnits: positive(data.linearUnits) ? data.linearUnits : null,
+      blockDelete: data.connected && typeof data.blockDelete === 'boolean' ? data.blockDelete : null,
+      canSetBlockDelete: data.connected && typeof data.blockDelete === 'boolean'
+        && capabilities['program.block-delete'] === true && data.busy === false && data.paused === false
+        && !this.held && !this.starting && !this.stopping && !limitFault && !manual.length && !data.orbitDemoActive,
       orbitDemoFixture: fixture,
       orbitDemoReady: data.connected && data.estop === false && data.powered === true
         && (fixture ? !!parkedBC : data.orbitDemoFixture === undefined || data.orbitDemoFixture === false)
@@ -235,7 +242,7 @@ export class ManualController {
       void this.stop()
     }
     if (this.now() - this.sampledAt >= 500 && (this.state.canEstop || this.state.estop !== null || this.state.canJog || this.state.canHomeAll || this.state.readings || this.state.programFile !== null)) {
-      this.state = { ...this.state, orbitDemoReady: false, parkedXYZ: null, parkedBC: null, orbitDemoReason: '机床状态已过期', limitFault: null, homeReason: '机床状态已过期', manualHomingAxes: [], canConfirmManualHome: false, canCancelManualHome: false, readings: null, activeAxes: null, axes: {}, programFile: null, canLoadProgram: false, canStartCycle: false, canJog: false, jogMode: null, canSetPower: false, powered: null, canHomeAll: false, canEstop: false, estop: null, reason: '机床状态已过期，等待更新' }
+      this.state = { ...this.state, blockDelete: null, canSetBlockDelete: false, orbitDemoReady: false, parkedXYZ: null, parkedBC: null, orbitDemoReason: '机床状态已过期', limitFault: null, homeReason: '机床状态已过期', manualHomingAxes: [], canConfirmManualHome: false, canCancelManualHome: false, readings: null, activeAxes: null, axes: {}, programFile: null, canLoadProgram: false, canStartCycle: false, canJog: false, jogMode: null, canSetPower: false, powered: null, canHomeAll: false, canEstop: false, estop: null, reason: '机床状态已过期，等待更新' }
       this.emit()
     }
   }
@@ -515,6 +522,32 @@ export class ManualController {
     await this.sendControl('coolant.flood', { enabled }, () => this.state.readings?.canSetFlood === true)
   }
 
+  async setBlockDelete(enabled: unknown) {
+    if (typeof enabled !== 'boolean') throw new Error('程序段跳过参数无效')
+    if (this.changingBlockDelete) throw new Error('正在等待程序段跳过状态反馈')
+    this.changingBlockDelete = true
+    try {
+      await this.sendControl('program.block-delete', { enabled }, () => this.state.canSetBlockDelete
+        && this.state.blockDelete === !enabled && !this.openingModel && !this.submittingHome)
+      const deadline = this.now() + 12000
+      await new Promise<void>((resolve, reject) => {
+        this.checkBlockDelete = () => {
+          if (this.closed || this.state.blockDelete === null) {
+            reject(new Error('机床状态已过期，无法确认程序段跳过设置'))
+          } else if (this.state.commandState === 'completed' && this.state.blockDelete === enabled) {
+            resolve()
+          } else if (this.now() >= deadline || !['pending', 'sent'].includes(this.state.commandState)) {
+            reject(new Error(this.state.error || '机床未确认程序段跳过设置'))
+          }
+        }
+        this.checkBlockDelete()
+      })
+    } finally {
+      this.checkBlockDelete = undefined
+      this.changingBlockDelete = false
+    }
+  }
+
   async setPower(enabled: unknown) {
     if (typeof enabled !== 'boolean') throw new Error('使能参数无效')
     await this.sendControl('machine.power', { enabled }, () => this.state.canSetPower
@@ -530,7 +563,7 @@ export class ManualController {
     })
   }
 
-  private async sendControl(action: 'program.orbit-demo' | 'file.open' | 'limit.acknowledge' | 'program.stop' | 'program.resume' | 'machine.manual-home-confirm' | 'machine.manual-home-cancel' | 'machine.estop' | 'machine.power' | 'machine.power-and-home' | 'program.home-and-run' | 'program.run-homed' | 'coolant.flood' | 'override.feed' | 'spindle.forward' | 'spindle.reverse' | 'spindle.stop', payload: Record<string, unknown>, allowed: () => boolean) {
+  private async sendControl(action: 'program.block-delete' | 'program.orbit-demo' | 'file.open' | 'limit.acknowledge' | 'program.stop' | 'program.resume' | 'machine.manual-home-confirm' | 'machine.manual-home-cancel' | 'machine.estop' | 'machine.power' | 'machine.power-and-home' | 'program.home-and-run' | 'program.run-homed' | 'coolant.flood' | 'override.feed' | 'spindle.forward' | 'spindle.reverse' | 'spindle.stop', payload: Record<string, unknown>, allowed: () => boolean) {
     const generation = this.generation
     const current = () => this.transport.connected && this.fresh() && this.now() - this.sampledAt < 500
       && (action === 'spindle.stop' || (generation === this.generation && !this.held)) && allowed()
@@ -545,6 +578,7 @@ export class ManualController {
 
   close() {
     this.closed = true
+    this.checkBlockDelete?.()
     this.checkModelLoad?.()
     this.checkResetFeedback?.()
     this.generation++
